@@ -121,6 +121,7 @@ deploy(
     `TokenCurrentParameter=${tokenCurrentParameter}`,
     `TokenPreviousParameter=${tokenPreviousParameter}`,
     `CompactionScheduleState=${environment === "production" ? "ENABLED" : "DISABLED"}`,
+    "AlertEmail=steve@charming.co.il",
   ],
   true,
 );

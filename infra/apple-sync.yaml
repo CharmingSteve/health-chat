@@ -18,6 +18,10 @@ Parameters:
   CompactionScheduleState:
     Type: String
     AllowedValues: [ENABLED, DISABLED]
+  AlertEmail:
+    Type: String
+    Default: steve@charming.co.il
+    Description: SNS email subscription for production sync freshness alerts.
 Conditions:
   Production: !Equals [!Ref Environment, production]
 Resources:
@@ -202,6 +206,111 @@ Resources:
           MaximumEventAgeInSeconds: 7200
         DeadLetterConfig:
           Arn: !GetAtt CompactorDeadLetters.Arn
+
+  SyncAlertTopic:
+    Type: AWS::SNS::Topic
+    Condition: Production
+    Properties:
+      TopicName: !Sub health-chat-apple-sync-alerts-${Environment}
+      KmsMasterKeyId: alias/aws/sns
+  SyncAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: Production
+    Properties:
+      TopicArn: !Ref SyncAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+  SyncMonitorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: Production
+    # checkov:skip=CKV_AWS_158:AWS-managed log encryption is retained to avoid customer-managed KMS cost.
+    Properties:
+      LogGroupName: !Sub /aws/lambda/health-chat-apple-sync-monitor-${Environment}
+      RetentionInDays: 14
+  SyncMonitorRole:
+    Type: AWS::IAM::Role
+    Condition: Production
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: apple-sync-monitor
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${SyncMonitorLogGroup.Arn}:log-stream:*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - incoming/apple-sync/production/*
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/ledger/apple-sync-alerts/*
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref SyncAlertTopic
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt CompactorDeadLetters.Arn
+  SyncMonitorFunction:
+    Type: AWS::Lambda::Function
+    Condition: Production
+    # checkov:skip=CKV_AWS_117:Private S3, SNS, and CloudWatch access needs no VPC.
+    # checkov:skip=CKV_AWS_173:Environment variables contain only resource names and no secrets.
+    Properties:
+      FunctionName: !Sub health-chat-apple-sync-monitor-${Environment}
+      Runtime: nodejs24.x
+      Handler: dist/apple-sync-monitor.handler
+      Role: !GetAtt SyncMonitorRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 256
+      Timeout: 60
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          TABLES_BUCKET: !Ref TablesBucket
+          ALERT_TOPIC_ARN: !Ref SyncAlertTopic
+      DeadLetterConfig:
+        TargetArn: !GetAtt CompactorDeadLetters.Arn
+    DependsOn: SyncMonitorLogGroup
+  SyncMonitorPermission:
+    Type: AWS::Lambda::Permission
+    Condition: Production
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SyncMonitorFunction
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt SyncMonitorSchedule.Arn
+  SyncMonitorSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: Production
+    Properties:
+      Name: !Sub health-chat-apple-sync-monitor-${Environment}-6-hourly
+      Description: Alert after 36 hours without HealthSync data; Friday and Saturday are skipped by the monitor.
+      ScheduleExpression: rate(6 hours)
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      State: ENABLED
+      Target:
+        Arn: !GetAtt SyncMonitorFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+          MaximumEventAgeInSeconds: 7200
+        DeadLetterConfig:
+          Arn: !GetAtt CompactorDeadLetters.Arn
   SchedulerRole:
     Type: AWS::IAM::Role
     Condition: Production
@@ -220,7 +329,9 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
-                Resource: !GetAtt CompactorFunction.Arn
+                Resource:
+                  - !GetAtt CompactorFunction.Arn
+                  - !GetAtt SyncMonitorFunction.Arn
               - Effect: Allow
                 Action: sqs:SendMessage
                 Resource: !GetAtt CompactorDeadLetters.Arn
@@ -229,3 +340,6 @@ Outputs:
     Value: !Sub https://${ReceiverEndpoint.DomainName}
   ReceiverFunctionName:
     Value: !Ref ReceiverFunction
+  SyncAlertTopicArn:
+    Condition: Production
+    Value: !Ref SyncAlertTopic
