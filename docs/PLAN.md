@@ -481,6 +481,18 @@ The implementation adds:
 All AWS provisioning and validation commands use `AWS_PROFILE=click`, account 570989156105, region
 us-east-1.
 
+### Missing-data alert
+
+Production runs a separate freshness monitor every six hours. It reads only the S3 object timestamps
+under the production HealthSync intake prefix and emails `steve@charming.co.il` through SNS when no
+successful batch has arrived for 36 hours. It checks Friday/Saturday in `Asia/Jerusalem` as a quiet
+window and sends nothing on either day. Outside that window, a marker limits delivery to one alert per
+local calendar day.
+
+Staging does not create an alert topic or monitor. Alert messages contain only the last-arrival time,
+check time, and remediation guidance, never health records or payload contents. The SNS email
+subscription requires one initial confirmation from the recipient.
+
 ## Open decisions
 
 1. Delete the 59 non-data files from the medical bucket? (Your call. Nothing is deleted without a yes.)

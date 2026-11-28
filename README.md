@@ -188,6 +188,23 @@ fabricated health data or generate excessive requests, but it cannot read health
 immediately; the old value then receives 401. Rate, payload, record-count, and concurrency limits cap
 the damage.
 
+### Apple Health missing-data alerts
+
+Production checks the successful HealthSync intake prefix every six hours. If no batch has arrived in
+36 hours, Amazon SNS emails `steve@charming.co.il`. Friday and Saturday are intentionally skipped in
+the `Asia/Jerusalem` timezone, because the watch is not worn then. Outside Friday and Saturday, the
+monitor sends at most one alert per local calendar day.
+
+SNS sends a one-time confirmation request when the email subscription is first created. Confirm that
+email or no alerts can be delivered. The monitor stores only a daily alert marker in
+`ledger/apple-sync-alerts/`; it does not send, copy, or publish health records.
+
+The production topic is:
+
+```text
+health-chat-apple-sync-alerts-production
+```
+
 ### Diet (daily entries from stuntman-diet)
 
 Diet imports itself every Sunday at 06:00 (Asia/Jerusalem). A weekly Lambda copies the newest stuntman-diet snapshot into the diet bucket, keeps it there (stuntman's own copies expire), and rebuilds the diet tables. Nothing needs to be done by hand.
