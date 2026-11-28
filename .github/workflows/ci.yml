@@ -47,8 +47,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/cfn"
-          "$RUNNER_TEMP/cfn/bin/pip" install --quiet cfn-lint==1.60.1
-          "$RUNNER_TEMP/cfn/bin/cfn-lint" infra/template.yaml infra/auth.yaml infra/artifacts.yaml infra/data.yaml
+          "$RUNNER_TEMP/cfn/bin/pip" install --quiet cfn-lint==1.60.1 checkov==3.4.11
+          "$RUNNER_TEMP/cfn/bin/cfn-lint" infra/template.yaml infra/auth.yaml infra/artifacts.yaml infra/data.yaml infra/apple-sync.yaml
+          "$RUNNER_TEMP/cfn/bin/checkov" --quiet --compact -f infra/apple-sync.yaml
       - name: Upload immutable deployment ZIP
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

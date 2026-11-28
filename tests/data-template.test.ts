@@ -11,14 +11,23 @@ describe("infra/data.yaml", () => {
     expect(JSON.parse(body)).toEqual(JSON.parse(JSON.stringify(buildDataTemplate())));
   });
 
-  it("defines one Glue table per schema, each pointing at its own warehouse folder", () => {
-    const resources = (buildDataTemplate() as { Resources: Record<string, { Type: string; Properties: { TableInput?: { Name: string; StorageDescriptor: { Location: { "Fn::Sub": string } } } } }> }).Resources;
+  it("defines external tables and current-state Apple Sync views", () => {
+    const resources = (buildDataTemplate() as { Resources: Record<string, { Type: string; Properties: { TableInput?: { Name: string; TableType: string; StorageDescriptor: { Location: { "Fn::Sub"?: string } } } } }> }).Resources;
     const glue = Object.values(resources).filter((r) => r.Type === "AWS::Glue::Table");
-    expect(glue).toHaveLength(TABLES.length);
+    expect(glue).toHaveLength(TABLES.length + 2);
     for (const table of TABLES) {
       const match = glue.find((g) => g.Properties.TableInput?.Name === table.name);
-      expect(match?.Properties.TableInput?.StorageDescriptor.Location["Fn::Sub"]).toBe(`s3://\${TablesBucket}/warehouse/${table.name}/`);
+      expect(match).toBeDefined();
+      if (table.kind === "view") {
+        expect(match?.Properties.TableInput?.TableType).toBe("VIRTUAL_VIEW");
+      } else {
+        expect(match?.Properties.TableInput?.StorageDescriptor.Location["Fn::Sub"]).toBe(`s3://\${TablesBucket}/warehouse/${table.name}/`);
+      }
     }
+    expect(glue.map((g) => g.Properties.TableInput?.Name)).toEqual(expect.arrayContaining([
+      "apple_sync_events_raw",
+      "apple_sync_events_parquet",
+    ]));
   });
 
   it("uses only the Glue types that Parquet columns map to", () => {

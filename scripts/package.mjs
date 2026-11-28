@@ -17,7 +17,11 @@ try {
     filter: (source) => !source.endsWith(".zip"),
   });
   cpSync(resolve(root, "public"), resolve(staging, "public"), { recursive: true });
-  writeFileSync(resolve(staging, "index.js"), 'import "./dist/server.js";\n', { mode: 0o644 });
+  writeFileSync(
+    resolve(staging, "index.js"),
+    'if (process.env.APP_MODE === "apple-sync") await import("./dist/apple-sync-server.js"); else await import("./dist/server.js");\n',
+    { mode: 0o644 },
+  );
   execFileSync("zip", ["-q", "-r", output, "."], { cwd: staging, stdio: "inherit" });
   console.info(`Created ${output}`);
 } finally {

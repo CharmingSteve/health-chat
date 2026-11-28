@@ -1,0 +1,231 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: HealthSync receiver Web Function and incremental Apple Health Parquet compaction.
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [staging, production]
+  CodeBucket:
+    Type: String
+  CodeKey:
+    Type: String
+    Description: releases/<commit SHA>.zip in the artifact bucket.
+  TablesBucket:
+    Type: String
+  TokenCurrentParameter:
+    Type: String
+  TokenPreviousParameter:
+    Type: String
+  CompactionScheduleState:
+    Type: String
+    AllowedValues: [ENABLED, DISABLED]
+Conditions:
+  Production: !Equals [!Ref Environment, production]
+Resources:
+  ReceiverLogGroup:
+    Type: AWS::Logs::LogGroup
+    # checkov:skip=CKV_AWS_158:AWS-managed log encryption is retained to avoid customer-managed KMS cost.
+    Properties:
+      LogGroupName: !Sub /aws/lambda/web/health-chat-apple-sync-${Environment}
+      RetentionInDays: 14
+  ReceiverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: apple-sync-receiver
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ReceiverLogGroup.Arn}:log-stream:*
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenCurrentParameter}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenPreviousParameter}
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/incoming/apple-sync/${Environment}/*
+  ReceiverFunction:
+    Type: AWS::Lambda::WebFunction
+    Properties:
+      FunctionName: !Sub health-chat-apple-sync-${Environment}
+      Tags:
+        - Key: Application
+          Value: health-chat
+        - Key: Component
+          Value: apple-sync
+        - Key: Environment
+          Value: !Ref Environment
+  ReceiverRevision:
+    Type: AWS::Lambda::WebFunctionRevision
+    Properties:
+      FunctionName: !Ref ReceiverFunction
+      Description: !Sub ${Environment} Apple Sync revision ${CodeKey}
+      ServiceConfig:
+        ExecutionRoleArn: !GetAtt ReceiverRole.Arn
+        TimeoutSeconds: 10
+        MaxConcurrencyPerEnvironment: 2
+        TelemetryConfig:
+          LoggingConfig:
+            LogGroup: !Ref ReceiverLogGroup
+            ApplicationLogLevel: INFO
+            SystemLogLevel: INFO
+        EnvironmentVariables:
+          NODE_ENV: production
+          APP_MODE: apple-sync
+          APPLE_SYNC_ENVIRONMENT: !Ref Environment
+          APPLE_SYNC_TOKEN_CURRENT_PARAMETER: !Ref TokenCurrentParameter
+          APPLE_SYNC_TOKEN_PREVIOUS_PARAMETER: !Ref TokenPreviousParameter
+          TABLES_BUCKET: !Ref TablesBucket
+      BuildConfig:
+        RuntimeConfig:
+          Runtime: nodejs24.x
+        CodeConfig:
+          S3Object:
+            Bucket: !Ref CodeBucket
+            Key: !Ref CodeKey
+  ReceiverEndpoint:
+    Type: AWS::Lambda::WebFunctionEndpoint
+    Properties:
+      FunctionName: !Ref ReceiverFunction
+      EndpointName: !Ref Environment
+      EndpointType: HomeRegion
+      AuthType: ApplicationManaged
+      ScalingConfig:
+        MaxEnvironments: 2
+      RevisionWeights:
+        - RevisionId: !GetAtt ReceiverRevision.RevisionId
+          Weight: 100
+
+  CompactorDeadLetters:
+    Type: AWS::SQS::Queue
+    # checkov:skip=CKV_AWS_27:SqsManagedSseEnabled uses an AWS-managed key and is set below.
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  CompactorLogGroup:
+    Type: AWS::Logs::LogGroup
+    # checkov:skip=CKV_AWS_158:AWS-managed log encryption is retained to avoid customer-managed KMS cost.
+    Properties:
+      LogGroupName: !Sub /aws/lambda/health-chat-apple-sync-compact-${Environment}
+      RetentionInDays: 14
+  CompactorRole:
+    Type: AWS::IAM::Role
+    Condition: Production
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: apple-sync-compactor
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${CompactorLogGroup.Arn}:log-stream:*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}
+                Condition:
+                  StringLike:
+                    s3:prefix: incoming/apple-sync/production/*
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/incoming/apple-sync/production/*
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/warehouse/apple_sync_events/*
+                  - !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/ledger/apple-sync-compaction/*
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt CompactorDeadLetters.Arn
+  CompactorFunction:
+    Type: AWS::Lambda::Function
+    Condition: Production
+    # checkov:skip=CKV_AWS_117:Private S3 and CloudWatch access needs no VPC; a VPC would add NAT cost.
+    # checkov:skip=CKV_AWS_173:Environment variables contain only resource names, not secrets.
+    Properties:
+      FunctionName: !Sub health-chat-apple-sync-compact-${Environment}
+      Runtime: nodejs24.x
+      Handler: dist/apple-sync-compact.handler
+      Role: !GetAtt CompactorRole.Arn
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 512
+      Timeout: 300
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          TABLES_BUCKET: !Ref TablesBucket
+      DeadLetterConfig:
+        TargetArn: !GetAtt CompactorDeadLetters.Arn
+    DependsOn: CompactorLogGroup
+  CompactorPermission:
+    Type: AWS::Lambda::Permission
+    Condition: Production
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CompactorFunction
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt DailyCompaction.Arn
+  DailyCompaction:
+    Type: AWS::Scheduler::Schedule
+    Condition: Production
+    Properties:
+      Name: !Sub health-chat-apple-sync-compact-${Environment}-daily
+      Description: Compact the previous UTC day's HealthSync intake to Parquet
+      ScheduleExpression: cron(30 3 * * ? *)
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      State: !Ref CompactionScheduleState
+      Target:
+        Arn: !GetAtt CompactorFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+          MaximumEventAgeInSeconds: 7200
+        DeadLetterConfig:
+          Arn: !GetAtt CompactorDeadLetters.Arn
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Condition: Production
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: invoke-apple-sync-compactor
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt CompactorFunction.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt CompactorDeadLetters.Arn
+Outputs:
+  AppleSyncUrl:
+    Value: !Sub https://${ReceiverEndpoint.DomainName}
+  ReceiverFunctionName:
+    Value: !Ref ReceiverFunction
