@@ -65,59 +65,95 @@ export function needsAppleWorkoutFacts(question: string): boolean {
   return /\b(workout|skate|skateboard|skating|crossfit|cross training|run|running|cycling|swim|rowing|elliptical|yoga|hiking|sport|exercise|training|calories burned)\b/i.test(question);
 }
 
-export const APPLE_WORKOUT_FACTS_SQL = `WITH workouts AS (
+export const APPLE_WORKOUT_FACTS_SQL = `WITH legacy_stats AS (
   SELECT
-    id,
     activity_type,
-    start_at,
-    end_at,
+    parse_datetime(start_date, 'yyyy-MM-dd HH:mm:ss Z') AS start_ts,
+    CASE duration_unit
+      WHEN 'min' THEN duration * 60
+      WHEN 'h' THEN duration * 3600
+      ELSE duration
+    END AS duration_seconds,
+    CASE WHEN total_energy_unit IN ('Cal', 'kcal') THEN total_energy ELSE null END AS total_energy_kcal,
+    CASE WHEN total_distance_unit = 'km' THEN total_distance * 1000
+         WHEN total_distance_unit = 'm' THEN total_distance ELSE null END AS distance_meters,
+    max(CASE WHEN json_extract_scalar(stat, '$.type') = 'HKQuantityTypeIdentifierActiveEnergyBurned'
+      THEN cast(json_extract_scalar(stat, '$.sum') AS double) END) AS active_energy_kcal,
+    max(CASE WHEN json_extract_scalar(stat, '$.type') = 'HKQuantityTypeIdentifierHeartRate'
+      THEN cast(json_extract_scalar(stat, '$.average') AS double) END) AS avg_heart_rate,
+    max(CASE WHEN json_extract_scalar(stat, '$.type') = 'HKQuantityTypeIdentifierHeartRate'
+      THEN cast(json_extract_scalar(stat, '$.minimum') AS double) END) AS min_heart_rate,
+    max(CASE WHEN json_extract_scalar(stat, '$.type') = 'HKQuantityTypeIdentifierHeartRate'
+      THEN cast(json_extract_scalar(stat, '$.maximum') AS double) END) AS max_heart_rate
+  FROM apple_workouts
+  , UNNEST(CAST(json_parse(statistics) AS array(json))) AS stats(stat)
+  GROUP BY activity_type, start_date, end_date, duration, duration_unit,
+    total_energy, total_energy_unit, total_distance, total_distance_unit
+), legacy_workouts AS (
+  SELECT
+    activity_type,
+    start_ts,
+    duration_seconds,
+    total_energy_kcal,
+    active_energy_kcal,
+    distance_meters,
+    avg_heart_rate,
+    min_heart_rate,
+    max_heart_rate,
+    'manual_export' AS data_source
+  FROM legacy_stats
+), current_workouts AS (
+  SELECT
+    activity_type,
+    from_iso8601_timestamp(start_at) AS start_ts,
     duration_seconds,
     total_energy_kcal,
     active_energy_kcal,
     distance_meters
+    ,
+    cast(json_extract_scalar(json_parse(metadata_json), '$.average_heart_rate_bpm') AS double) AS avg_heart_rate,
+    null AS min_heart_rate,
+    cast(json_extract_scalar(json_parse(metadata_json), '$.max_heart_rate_bpm') AS double) AS max_heart_rate,
+    'healthsync' AS data_source
   FROM apple_sync_workouts
-  WHERE from_iso8601_timestamp(start_at) >= date_add('day', -8, current_timestamp)
-), heart_rate AS (
-  SELECT value, start_at AS sample_at
-  FROM apple_sync_metrics
-  WHERE type = 'heart_rate'
-    AND from_iso8601_timestamp(start_at) >= date_add('day', -8, current_timestamp)
 ),
-workout_summary AS (
+all_workouts AS (
+  SELECT * FROM legacy_workouts
+  UNION ALL
+  SELECT * FROM current_workouts
+),
+normalized AS (
   SELECT
-    w.id,
-    w.activity_type,
-    date_format(from_iso8601_timestamp(w.start_at) AT TIME ZONE 'Asia/Jerusalem', '%Y-%m-%d') AS local_day,
-    w.duration_seconds,
-    w.active_energy_kcal,
-    w.total_energy_kcal,
-    w.distance_meters,
-    avg(h.value) AS avg_heart_rate,
-    min(h.value) AS min_heart_rate,
-    max(h.value) AS max_heart_rate,
-    count(h.value) AS heart_rate_samples
-  FROM workouts w
-  LEFT JOIN heart_rate h
-    ON from_iso8601_timestamp(h.sample_at) >= from_iso8601_timestamp(w.start_at)
-   AND from_iso8601_timestamp(h.sample_at) <= from_iso8601_timestamp(w.end_at)
-  GROUP BY w.id, w.activity_type, w.start_at, w.duration_seconds,
-    w.active_energy_kcal, w.total_energy_kcal, w.distance_meters
+    CASE
+      WHEN lower(activity_type) LIKE '%skating%' THEN 'skateboarding/skating'
+      WHEN lower(activity_type) LIKE '%cross%' THEN 'CrossFit/cross training'
+      ELSE activity_type
+    END AS normalized_type,
+    *
+  FROM all_workouts
+),
+ranked AS (
+  SELECT *, row_number() OVER (PARTITION BY normalized_type ORDER BY start_ts DESC) AS recency_rank
+  FROM normalized
 )
 SELECT
-  local_day,
-  activity_type,
+  normalized_type AS activity_type,
+  max(date_format(start_ts AT TIME ZONE 'Asia/Jerusalem', '%Y-%m-%d')) AS latest_workout_day,
+  min(date_format(start_ts AT TIME ZONE 'Asia/Jerusalem', '%Y-%m-%d')) AS earliest_workout_day,
+  array_join(array_distinct(array_agg(data_source)), ', ') AS data_sources,
   count(*) AS workouts,
   round(sum(duration_seconds) / 60, 2) AS duration_minutes,
   round(sum(COALESCE(active_energy_kcal, 0)), 1) AS active_energy_kcal,
   round(sum(COALESCE(total_energy_kcal, 0)), 1) AS total_energy_kcal,
   round(sum(COALESCE(distance_meters, 0)), 1) AS distance_meters,
-  round(sum(avg_heart_rate * heart_rate_samples) / nullif(sum(heart_rate_samples), 0), 1) AS avg_heart_rate,
+  round(avg(avg_heart_rate), 1) AS avg_heart_rate,
   round(min(min_heart_rate), 1) AS min_heart_rate,
   round(max(max_heart_rate), 1) AS max_heart_rate,
-  sum(heart_rate_samples) AS heart_rate_samples
-FROM workout_summary
-GROUP BY local_day, activity_type
-ORDER BY local_day, activity_type`;
+  count(avg_heart_rate) AS heart_rate_samples
+FROM ranked
+WHERE recency_rank <= 10
+GROUP BY normalized_type
+ORDER BY max(start_ts) DESC, activity_type`;
 
 /** Turns the one result row into text for the model. Returns an explanation instead of guessing when the query failed. */
 export function formatFacts(result: QueryResult): string {
@@ -156,18 +192,18 @@ export function formatAppleSleepVitals(result: QueryResult, today = new Date()):
 
 export function formatAppleWorkoutFacts(result: QueryResult, today = new Date()): string {
   const header = [
-    "Verified Apple workout daily figures (computed by the database just now):",
-    `- Analysis scope: workouts in the eight days ending ${today.toISOString().slice(0, 10)}; heart rate includes samples occurring inside each workout interval.`,
-    "- The workout rows are already deduplicated and grouped by day/activity. Do not query raw Apple Sync workout or heart-rate rows again for this answer.",
+    "Verified Apple workout comparison figures (computed by the database just now):",
+    `- Analysis scope: each activity uses its ten most recent workouts across HealthSync and the manual Apple export, checked on ${today.toISOString().slice(0, 10)}.`,
+    "- Heart rate averages come from Apple workout statistics and are already aggregated by activity. Do not recompute averages or query raw workout rows again for this answer.",
   ].join("\n");
   if (!result.ok) return `${header}\n- Unavailable: ${result.error ?? "unknown query error"}`;
   if (!result.rows.length) return `${header}\n- No workouts were found in this period.`;
   const lines = result.rows.map((values) => {
     const row = Object.fromEntries(result.columns.map((column, index) => [column, values[index] ?? null]));
     return [
-      `- ${row.local_day} ${row.activity_type}: ${row.workouts} workout(s), ${row.duration_minutes} min,`,
+      `- ${row.activity_type}: ${row.workouts} most-recent workout(s), ${row.earliest_workout_day} through ${row.latest_workout_day}, sources ${row.data_sources}, ${row.duration_minutes} min,`,
       `active ${row.active_energy_kcal} kcal, total ${row.total_energy_kcal} kcal, distance ${row.distance_meters} m,`,
-      `heart rate avg ${row.avg_heart_rate} bpm (range ${row.min_heart_rate}-${row.max_heart_rate}; ${row.heart_rate_samples} samples).`,
+      `heart rate avg ${row.avg_heart_rate} bpm (range ${row.min_heart_rate}-${row.max_heart_rate}; ${row.heart_rate_samples} workouts with HR).`,
     ].join(" ");
   });
   return [header, ...lines].join("\n");

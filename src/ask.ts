@@ -23,7 +23,7 @@ export function makeAsk(opts: { modelId: string; workgroup: string; database: st
       : "";
     const notes = opts.ownerNotes ? await opts.ownerNotes().catch(() => "") : "";
     return answerQuestion(question, {
-      callModel: createChatModel(opts.modelId),
+      callModel: createChatModel(opts.modelId, undefined, { verifiedAppleFacts: Boolean(appleBlock || workoutBlock) }),
       runQuery,
       appleTrendFactsProvided: Boolean(appleBlock || workoutBlock),
       ...(opts.photos ? { photos: opts.photos } : {}),

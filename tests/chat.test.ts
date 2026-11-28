@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { answerQuestion, MAX_ROUNDS, systemPrompt, type ModelTurn } from "../src/chat.js";
+import { answerQuestion, MAX_ROUNDS, PHOTO_TOOL, systemPrompt, type ModelTurn } from "../src/chat.js";
 import type { QueryResult } from "../src/query.js";
 
 const okResult = (sql: string): QueryResult => ({ ok: true, columns: ["n"], rows: [["3"]], row_count: 1, truncated: false, bytes_scanned: 4060, sql_run: sql });
@@ -92,6 +92,10 @@ describe("systemPrompt", () => {
     expect(prompt).toContain("For Apple Sync trend questions");
     expect(prompt).toContain("do not repeatedly fetch or widen LIMIT-ed raw rows");
     expect(prompt).toContain("sum record durations by local-date grouping");
+  });
+
+  it("removes the SQL tool when verified Apple facts are supplied", () => {
+    expect(PHOTO_TOOL.tools?.map((tool) => tool.toolSpec?.name)).not.toContain("query_data");
   });
 
   it("hard-blocks repeated Apple Sync queries after verified trend figures are supplied", async () => {
