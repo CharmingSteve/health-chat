@@ -35,4 +35,22 @@ describe("infra/data.yaml", () => {
       for (const type of Object.values(table.columns)) expect(["VARCHAR", "DOUBLE", "BOOLEAN"]).toContain(type);
     }
   });
+
+  it("uses Athena-compatible types in virtual view metadata", () => {
+    const resources = (buildDataTemplate() as {
+      Resources: Record<string, { Type: string; Properties: { TableInput?: { Name: string; ViewOriginalText?: string } } }>;
+    }).Resources;
+    const metadata = Object.values(resources)
+      .map((resource) => resource.Properties.TableInput)
+      .filter((table) => table?.ViewOriginalText);
+    expect(metadata).toHaveLength(2);
+    for (const table of metadata) {
+      const encoded = table?.ViewOriginalText?.match(/Presto View: ([A-Za-z0-9+/=]+) /)?.[1];
+      expect(encoded).toBeDefined();
+      const view = JSON.parse(Buffer.from(encoded!, "base64").toString("utf8")) as {
+        columns: { type: string }[];
+      };
+      expect(view.columns.every((column) => ["varchar", "double", "boolean"].includes(column.type))).toBe(true);
+    }
+  });
 });

@@ -4,6 +4,7 @@ import { APPLE_SYNC_EVENT_COLUMNS } from "../apple-sync-compact.js";
 // Builds the CloudFormation template for the Glue database, the Glue tables, and the Athena workgroup.
 // The output is JSON, which CloudFormation accepts as YAML. infra/data.yaml is generated from this file.
 const GLUE_TYPE: Record<ColumnType, string> = { VARCHAR: "string", DOUBLE: "double", BOOLEAN: "boolean" };
+const PRESTO_VIEW_TYPE: Record<ColumnType, string> = { VARCHAR: "varchar", DOUBLE: "double", BOOLEAN: "boolean" };
 export const DATABASE = "health_chat";
 export const RESULTS_PREFIX = "athena-results/";
 
@@ -60,7 +61,7 @@ WHERE row_rank = 1 AND event_kind = '${recordKind}'`.trim();
     schema: DATABASE,
     columns: Object.entries(table.columns).map(([name, type]) => ({
       name,
-      type: GLUE_TYPE[type],
+      type: PRESTO_VIEW_TYPE[type],
     })),
   };
   return {
