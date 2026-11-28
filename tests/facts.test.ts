@@ -1,10 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { FACTS_SQL, formatFacts } from "../src/facts.js";
+import {
+  appleTrendSql,
+  APPLE_WORKOUT_FACTS_SQL,
+  FACTS_SQL,
+  formatAppleSleepVitals,
+  formatFacts,
+  appleTrendTypes,
+  needsAppleWorkoutFacts,
+} from "../src/facts.js";
 import { validateSql } from "../src/query.js";
 
 describe("verified diet figures", () => {
   it("the fixed summary query passes the same checks as any model query", () => {
     expect(validateSql(FACTS_SQL).ok).toBe(true);
+    expect(validateSql(appleTrendSql("sleep vitals") ?? "").ok).toBe(true);
+    expect(validateSql(APPLE_WORKOUT_FACTS_SQL).ok).toBe(true);
+  });
+
+  it("selects the fixed sleep-vitals query only for relevant questions", () => {
+    expect(appleTrendTypes("Was I getting sicker during my sleep last week?")).toContain("hrv_sdnn");
+    expect(appleTrendTypes("Do I have a limp in my gait?")).toContain("walking_asymmetry_percentage");
+    expect(appleTrendTypes("How much did my diet cost last week?")).toBeNull();
+    expect(needsAppleWorkoutFacts("Calories burned while skateboarding versus CrossFit")).toBe(true);
+  });
+
+  it("formats bounded Apple Sleep and vitals aggregates without requiring another query", () => {
+    const text = formatAppleSleepVitals({
+      ok: true, sql_run: "", row_count: 1, truncated: false, bytes_scanned: 1,
+      columns: ["local_day", "type", "unit", "samples", "avg_value", "min_value", "max_value", "sleep_hours", "latest_received_at"],
+      rows: [["2026-11-27", "hrv_sdnn", "ms", "27", "50.37", "9.97", "89.46", null, "2026-11-28T00:00:00Z"]],
+    }, new Date("2026-11-29T00:00:00Z"));
+    expect(text).toContain("Do not query raw apple_sync_metrics rows again");
+    expect(text).toContain("2026-11-27 hrv_sdnn: avg 50.37 ms");
   });
   it("formats the single row as exact figures", () => {
     const text = formatFacts({

@@ -21,6 +21,8 @@ export function systemPrompt(): string {
     "5. Sodium: blood sodium only. Salt intake is not recorded anywhere, so never estimate it.",
     "6. Legacy apple_records are raw sums across manual-export sources and can double count. apple_sync_metrics and apple_sync_workouts are current-state views with retry/revision duplicates and deletion tombstones removed. Do not combine overlapping dates from legacy apple_records and Apple Sync. Prefer Apple Sync for dates after its cutover, and say which source and period you used.",
     "6a. For Apple Sync trend questions, use one or two aggregate SELECTs grouped by day/type/unit; do not repeatedly fetch or widen LIMIT-ed raw rows. Filter the requested metric types and period in every query. For sleep_analysis, sum record durations by local-date grouping rather than treating category values as average numeric scores. Compare the first and last complete days, state incomplete days, and stop after enough data for a conclusion.",
+    "6b. When a 'Verified Apple trend daily figures' block is present, answer from that block and run no additional Apple Sync queries unless the owner asks for a different period or a metric not in the block. It already contains the requested daily aggregates and deduplicated records.",
+    "6c. When a 'Verified Apple workout daily figures' block is present, compare workout totals and heart-rate samples from that block. Do not fetch or widen individual workout or heart-rate rows. Compare active versus total energy without confusing them.",
     "7. Lab reference ranges belong to the lab that issued them. Say when a value is outside its range, and do not diagnose.",
     "8. Urgent symptoms (severe or sudden headache, confusion, vomiting, fainting, chest pain): tell the owner to seek urgent care. Do not analyse them as trends.",
     "9. This is not medical advice. Suggest questions for a doctor rather than treatments or doses.",
@@ -76,6 +78,7 @@ export interface ChatDeps {
   callModel: CallModel;
   runQuery: (sql: string) => Promise<QueryResult>;
   photos?: PhotoAccess;
+  appleTrendFactsProvided?: boolean;
 }
 
 export interface ChatAnswer {
@@ -124,13 +127,19 @@ export async function answerQuestion(question: string, deps: ChatDeps, context =
         updateImages();
         continue;
       }
-      const result = use.name === "query_data" && sql ? await deps.runQuery(sql) : failedResult("Unknown tool or missing sql");
-      queries.push({ sql: result.sql_run || sql, ok: result.ok, row_count: result.row_count, bytes_scanned: result.bytes_scanned, columns: result.columns, rows: result.rows, ...(result.error ? { error: result.error } : {}) });
+      const appleQueryBlocked = deps.appleTrendFactsProvided
+        && /\b(?:from|join)\s+apple_sync_(?:metrics|workouts)\b/i.test(sql);
+      const guardedResult = appleQueryBlocked
+        ? failedResult("Verified Apple trend figures are already in the context. Do not query or widen Apple Sync data again; answer from those figures.")
+        : use.name === "query_data" && sql
+          ? await deps.runQuery(sql)
+          : failedResult("Unknown tool or missing sql");
+      queries.push({ sql: guardedResult.sql_run || sql, ok: guardedResult.ok, row_count: guardedResult.row_count, bytes_scanned: guardedResult.bytes_scanned, columns: guardedResult.columns, rows: guardedResult.rows, ...(guardedResult.error ? { error: guardedResult.error } : {}) });
       results.push({
         toolResult: {
           toolUseId: use.toolUseId,
-          content: [{ json: result.ok ? { columns: result.columns, rows: result.rows, row_count: result.row_count, truncated: result.truncated } : { error: result.error ?? "Query failed" } }],
-          status: result.ok ? "success" : "error",
+          content: [{ json: guardedResult.ok ? { columns: guardedResult.columns, rows: guardedResult.rows, row_count: guardedResult.row_count, truncated: guardedResult.truncated } : { error: guardedResult.error ?? "Query failed" } }],
+          status: guardedResult.ok ? "success" : "error",
         },
       });
     }
