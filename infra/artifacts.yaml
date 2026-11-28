@@ -73,6 +73,8 @@ Resources:
                 aws:SourceArn:
                   - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:web-function/health-chat-staging/revision/*
                   - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:web-function/health-chat-production/revision/*
+                  - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:web-function/health-chat-apple-sync-staging/revision/*
+                  - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:web-function/health-chat-apple-sync-production/revision/*
 Outputs:
   ArtifactBucketName:
     Value: !Ref ArtifactBucket

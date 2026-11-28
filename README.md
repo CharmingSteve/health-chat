@@ -64,7 +64,7 @@ To try a question from your machine, without the browser: `AWS_PROFILE=click AWS
 | Medical documents and scans | `medical-stuff-570989156105-us-east-1-an` (your upload, not changed) | you delete it |
 | Diet: legacy master CSV | `health-chat-diet-570989156105-us-east-1-an/legacy-master/` | you delete it |
 | Diet: stuntman-diet nightly export and results | `health-chat-diet-570989156105-us-east-1-an/stuntman-production/` | you delete it |
-| Derived tables | `health-chat-tables-570989156105-us-east-1-an/diet/` and `apple/` | replaced on each import |
+| Derived tables | `health-chat-tables-570989156105-us-east-1-an/warehouse/<table>/` | replaced on each import |
 | Ledgers | `health-chat-tables-570989156105-us-east-1-an/ledger/` | replaced on each import |
 | Athena query results | `health-chat-tables-570989156105-us-east-1-an/athena-results/` | 7 days |
 | Original photos, analysis copies, and photo metadata | `health-chat-photos-570989156105-us-east-1-an` | retained; the app does not delete them |
@@ -79,7 +79,7 @@ Once an import has read the source files from their bucket, the result is not ke
 
 **What Parquet is:** an open file format for tables of data. It stores each column together, compresses well, and keeps the column names and types inside the file. Query engines can therefore read only the columns a question needs, which keeps queries fast and cheap. Parquet files are read by tools, not by people; a text editor shows binary data.
 
-- **Layout**: one folder per table, `<table>/data.parquet`, under `diet/`, `apple/`, and the medical tables. The path comes from `tableLocation()` in `src/ingest/schemas.ts`, which is the single list of tables and columns.
+- **Layout**: one folder per table, `warehouse/<table>/data.parquet`. The path comes from `tableLocation()` in `src/ingest/schemas.ts`, which is the single list of tables and columns.
 - **Ledgers**: `ledger/apple.json`, `ledger/diet.json`, and `ledger/medical.json` record the source files read and the row counts.
 - **Writers**: `src/ingest/diet-pipeline.ts`, `run-apple.ts`, and `run-medical.ts` upload the files. DuckDB runs in memory and is used only to build the Parquet files.
 - **Querying**: Glue tables over those folders (`infra/data.yaml`, generated from `schemas.ts`) let Athena run the chat's SQL. Query results go to `athena-results/` in the same bucket.
@@ -127,6 +127,67 @@ Run these from the repo root, with `export AWS_PROFILE=click AWS_REGION=us-east-
 3. Run `npm run ingest:apple`. It picks the newest dated folder, so the older exports are not read again.
 4. Check `ledger/apple.json` in the tables bucket: the `export_folder` should be the new one, and `duplicates_removed` shows how many identical records were dropped.
 
+### Apple Health (continuous HealthSync)
+
+The separate HealthSync receiver is a Lambda Web Function. In the phone app, select **Everything** and
+then turn off categories you do not track, such as reproductive/women's health. Keep sleep, HRV, VO2
+max, basal energy, body data, workout statistics, respiratory data, oxygen, temperature, and all
+available nightly vitals. Use hourly best-effort synchronization and run **Keep Screen On & Sync** for
+the first backfill. The app uploads only selected changes and may retry the same batch; the receiver
+deduplicates retries by `export_id` and records by HealthKit ID.
+
+New batches are immediately queryable from JSON Lines. A daily job compacts only the previous day's
+incoming batches to Parquet; it never rebuilds the full historical Apple export. Production JSON intake
+expires after 30 days once its compacted Parquet is available. Staging intake expires after 7 days.
+Health-chat queries both sources through deduplicated current-state Glue views. Raw samples and daily
+aggregates remain separately identified and must not be added together. Legacy manual-export data must
+not be added to overlapping HealthSync dates.
+
+The deployment prints the generated production base URL. Enter that URL in HealthSync without appending
+`/api/apple-health/sync`; the phone app adds the path.
+
+Tokens are encrypted SSM `SecureString` parameters provisioned independently of releases:
+
+```text
+/health-chat/apple-sync/production/token-current
+/health-chat/apple-sync/production/token-previous
+```
+
+Builds never create or replace a token. To create the initial token with the required `click` profile:
+
+```bash
+export AWS_PROFILE=click AWS_REGION=us-east-1
+TOKEN="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+aws ssm put-parameter \
+  --name "/health-chat/apple-sync/production/token-current" \
+  --type SecureString \
+  --value "$TOKEN" \
+  --overwrite
+unset TOKEN
+```
+
+Retrieve it directly to the clipboard for HealthSync rather than printing it:
+
+```bash
+aws ssm get-parameter \
+  --name "/health-chat/apple-sync/production/token-current" \
+  --with-decryption \
+  --query "Parameter.Value" \
+  --output text | pbcopy
+```
+
+To rotate safely:
+
+1. Copy the current parameter's value to `token-previous`.
+2. Create a new `token-current` with the same command as above.
+3. Replace the token in HealthSync and run a test sync.
+4. After synchronization succeeds, remove or invalidate `token-previous`.
+
+The receiver accepts only the current and optional previous token. A stolen token can submit
+fabricated health data or generate excessive requests, but it cannot read health-chat data. Rotate it
+immediately; the old value then receives 401. Rate, payload, record-count, and concurrency limits cap
+the damage.
+
 ### Diet (daily entries from stuntman-diet)
 
 Diet imports itself every Sunday at 06:00 (Asia/Jerusalem). A weekly Lambda copies the newest stuntman-diet snapshot into the diet bucket, keeps it there (stuntman's own copies expire), and rebuilds the diet tables. Nothing needs to be done by hand.
@@ -140,10 +201,36 @@ The legacy master CSV is read from `legacy-master/` in the diet bucket. It is no
 
 ### Medical (lab exports and PDFs)
 
-- **Clalit lab exports:** upload each new `PersonList (n).csv` into `blood-tests/<year>/` in the medical bucket. The import reads only files with that name pattern in that folder.
+- **Clalit lab exports:** upload each new `PersonList (n).csv` into `blood-tests/<year>/` in the medical bucket. The import reads every file with that pattern from every year; the number in parentheses is just part of the filename and does not control chronology.
 - **Other PDFs** (hospital letters, referrals, results): upload to one of the allowlisted folders: `blood-tests/`, `broken-shoulder/`, `cardiology/`, `foot-x-ray/`, `hernia/`, `tests/`, or the physiotherapy folder. Files at the top level of the bucket are also read.
 - **Images and DICOM files:** upload to an allowlisted folder. They are indexed by name, size, and date only.
-- Run `npm run ingest:medical`.
+- **Import from a terminal:** open a terminal in this repository (the folder containing `package.json`), then run the following exact commands:
+
+  ```bash
+  export AWS_PROFILE=click AWS_REGION=us-east-1
+  npm run ingest:medical
+  ```
+
+  `npm run ingest:medical` is the complete import command. Do not try to run `npm install` for each import; dependencies should already exist after `npm ci`, which is only needed when setting up the repository or after its lockfile changes.
+
+- **Before the import, check what AWS can see:**
+
+  ```bash
+  aws s3 ls "s3://medical-stuff-570989156105-us-east-1-an/blood-tests/2026/"
+  ```
+
+  If a new upload is missing from this list, fix or repeat the S3 upload before importing. The import only reads objects already present in S3.
+
+- **After the import, verify the new objects and Parquet row counts:**
+
+  ```bash
+  aws s3 cp s3://health-chat-tables-570989156105-us-east-1-an/ledger/medical.json - |
+    jq '{run_at, rows, lab_duplicates_removed, csvs: [.sources[] | select(.kind == "lab_csv" and (.key | startswith("blood-tests/2026/"))) | .key]}'
+  ```
+
+  The `csvs` list must include every expected `PersonList` file. Rows with identical result date, test, value, and unit are intentionally collapsed once and counted in `lab_duplicates_removed`; source files are never changed. The rebuilt lab Parquet file is `s3://health-chat-tables-570989156105-us-east-1-an/warehouse/lab_results/data.parquet`; the other medical tables are in adjacent `warehouse/medical_documents/` and `warehouse/medical_files/` folders.
+
+- **From VS Code:** use **Terminal → Run Task → Import medical data**. The ignored local workspace file defines the same `npm run ingest:medical` command with the required AWS profile and region.
 - A new folder is not read until it is added to `ALLOWED_FOLDERS` in `src/ingest/medical-classify.ts`. That is a code change, so make it through a PR.
 - Lab names not in `NAME_MAP` (`src/ingest/labs.ts`) are kept under their raw names and listed in `ledger/medical.json` under `unknown_lab_names`. Add a mapping, and add a test for it.
 
@@ -183,7 +270,7 @@ npm test                       # unit tests (Vitest) and deploy-logic tests (nod
 npm run mutation               # plants known bugs and fails if the tests miss any
 npm run ingest:diet     # import diet data into the tables bucket
 npm run ingest:apple    # import Apple Health (reads ~1.6 GiB; takes a while)
-npm run ingest:medical  # import lab results, medical PDF text, and the image index
+npm run ingest:medical  # rebuild medical Parquet tables from all allowlisted S3 sources
 npm run dev                    # local server on http://localhost:3000 (copies the browser libraries first)
 ```
 

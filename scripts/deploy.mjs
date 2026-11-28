@@ -14,6 +14,7 @@ const ACCOUNT = "570989156105";
 const stack = `health-chat-${environment}`;
 const auth = `${stack}-auth`;
 const artifactsStack = "health-chat-artifacts";
+const appleSyncStack = `health-chat-apple-sync-${environment}`;
 // The app shares the stuntman-diet user pool (same login). Its auth stack owns the pool.
 const sharedAuth = `stuntman-diet-${environment}-auth`;
 
@@ -26,6 +27,39 @@ function outputs(name) {
     JSON.parse(aws("cloudformation", "describe-stacks", "--stack-name", name, "--output", "json")).Stacks[0].Outputs.map(
       ({ OutputKey, OutputValue }) => [OutputKey, OutputValue],
     ),
+  );
+}
+
+function lifecycleRules(bucket) {
+  try {
+    return JSON.parse(aws("s3api", "get-bucket-lifecycle-configuration", "--bucket", bucket, "--output", "json")).Rules ?? [];
+  } catch (error) {
+    if (/NoSuchLifecycleConfiguration/.test(String(error.stderr))) return [];
+    throw error;
+  }
+}
+
+function configureAppleSyncLifecycle(bucket) {
+  const rules = lifecycleRules(bucket).filter((rule) =>
+    rule.ID !== "expire-apple-sync-production-intake" && rule.ID !== "expire-apple-sync-staging-intake"
+  );
+  rules.push(
+    {
+      ID: "expire-apple-sync-production-intake",
+      Status: "Enabled",
+      Filter: { Prefix: "incoming/apple-sync/production/" },
+      Expiration: { Days: 30 },
+    },
+    {
+      ID: "expire-apple-sync-staging-intake",
+      Status: "Enabled",
+      Filter: { Prefix: "incoming/apple-sync/staging/" },
+      Expiration: { Days: 7 },
+    },
+  );
+  aws(
+    "s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket,
+    "--lifecycle-configuration", JSON.stringify({ Rules: rules }),
   );
 }
 
@@ -54,6 +88,7 @@ const callback = stacks.some(({ StackName }) => StackName === stack)
 
 // Table definitions (Glue) and the read-only Athena workgroup. Same in both environments; only production may read them.
 const TABLES_BUCKET = "health-chat-tables-570989156105-us-east-1-an";
+configureAppleSyncLifecycle(TABLES_BUCKET);
 // Chat history. Never expires: no lifecycle rules are set on this bucket.
 const LOGS_BUCKET = "health-chat-logs-570989156105-us-east-1-an";
 ensureBucket(LOGS_BUCKET);
@@ -66,6 +101,29 @@ deploy("infra/artifacts.yaml", artifactsStack);
 const artifacts = outputs(artifactsStack);
 const key = `releases/${process.env.BUILD_REVISION}.zip`;
 aws("s3", "cp", "dist/health-chat.zip", `s3://${artifacts.ArtifactBucketName}/${key}`, "--sse", "AES256", "--only-show-errors");
+
+// Tokens are provisioned and rotated independently from builds. Deployment fails rather than
+// creating or replacing one with a release-specific value.
+const tokenCurrentParameter = `/health-chat/apple-sync/${environment}/token-current`;
+const tokenPreviousParameter = `/health-chat/apple-sync/${environment}/token-previous`;
+const currentTokenName = aws(
+  "ssm", "get-parameter", "--name", tokenCurrentParameter, "--query", "Parameter.Name", "--output", "text",
+).trim();
+assert.equal(currentTokenName, tokenCurrentParameter, `${environment} Apple Sync current token must exist`);
+deploy(
+  "infra/apple-sync.yaml",
+  appleSyncStack,
+  [
+    `Environment=${environment}`,
+    `CodeBucket=${artifacts.ArtifactBucketName}`,
+    `CodeKey=${key}`,
+    `TablesBucket=${TABLES_BUCKET}`,
+    `TokenCurrentParameter=${tokenCurrentParameter}`,
+    `TokenPreviousParameter=${tokenPreviousParameter}`,
+    `CompactionScheduleState=${environment === "production" ? "ENABLED" : "DISABLED"}`,
+  ],
+  true,
+);
 
 deploy("infra/auth.yaml", auth, [`UserPoolId=${shared.CognitoUserPool}`, `CallbackUrl=${callback}`]);
 const authentication = outputs(auth);
@@ -101,3 +159,4 @@ deploy(
 // Now that the endpoint exists, point the browser client's callback at it.
 deploy("infra/auth.yaml", auth, [`UserPoolId=${shared.CognitoUserPool}`, `CallbackUrl=${outputs(stack).WebFunctionUrl}/`]);
 console.info(`Endpoint: ${outputs(stack).WebFunctionUrl}`);
+console.info(`Apple Sync endpoint: ${outputs(appleSyncStack).AppleSyncUrl}`);

@@ -106,7 +106,9 @@ Resources:
               - !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/health_chat/*
           - Effect: Allow
             Action: [s3:GetObject]
-            Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/warehouse/*
+            Resource:
+              - !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/warehouse/*
+              - !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/incoming/apple-sync/production/*
           - Effect: Allow
             Action: [s3:GetBucketLocation, s3:ListBucket]
             Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}

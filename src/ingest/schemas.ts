@@ -8,6 +8,7 @@ export interface TableSchema {
   name: string;
   description: string;
   columns: Record<string, ColumnType>;
+  kind?: "external" | "view";
 }
 
 export const TABLES: TableSchema[] = [
@@ -45,6 +46,18 @@ export const TABLES: TableSchema[] = [
     name: "apple_ecg_samples",
     description: "Microvolt samples of each ECG recording, in order (idx).",
     columns: { owner: "VARCHAR", file: "VARCHAR", idx: "DOUBLE", microvolts: "DOUBLE" },
+  },
+  {
+    name: "apple_sync_metrics",
+    description: "Current HealthSync metrics from JSON intake and compacted Parquet. Repeated exports and record revisions are collapsed by device and HealthKit ID; deletion tombstones remove deleted records. metadata_json preserves source metadata. Daily aggregates and raw sample types must not be summed together.",
+    kind: "view",
+    columns: { device_id: "VARCHAR", export_id: "VARCHAR", schema_version: "DOUBLE", generated_at: "VARCHAR", received_at: "VARCHAR", id: "VARCHAR", type: "VARCHAR", value: "DOUBLE", unit: "VARCHAR", start_at: "VARCHAR", end_at: "VARCHAR", source_name: "VARCHAR", source_bundle_id: "VARCHAR", metadata_json: "VARCHAR" },
+  },
+  {
+    name: "apple_sync_workouts",
+    description: "Current HealthSync workouts from JSON intake and compacted Parquet. Repeated exports and record revisions are collapsed by device and HealthKit ID; deletion tombstones remove deleted workouts. metadata_json preserves source metadata.",
+    kind: "view",
+    columns: { device_id: "VARCHAR", export_id: "VARCHAR", schema_version: "DOUBLE", generated_at: "VARCHAR", received_at: "VARCHAR", id: "VARCHAR", activity_type: "VARCHAR", start_at: "VARCHAR", end_at: "VARCHAR", duration_seconds: "DOUBLE", total_energy_kcal: "DOUBLE", active_energy_kcal: "DOUBLE", distance_meters: "DOUBLE", source_name: "VARCHAR", source_bundle_id: "VARCHAR", metadata_json: "VARCHAR" },
   },
   {
     name: "lab_results",
