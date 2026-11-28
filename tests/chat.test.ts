@@ -93,6 +93,20 @@ describe("systemPrompt", () => {
     expect(prompt).toContain("do not repeatedly fetch or widen LIMIT-ed raw rows");
     expect(prompt).toContain("sum record durations by local-date grouping");
   });
+
+  it("hard-blocks repeated Apple Sync queries after verified trend figures are supplied", async () => {
+    let queried = 0;
+    const answer = await answerQuestion("Was I walking with a limp?", {
+      appleTrendFactsProvided: true,
+      callModel: async (messages) => messages.length === 1
+        ? { kind: "tool_use", text: "", toolUses: [{ toolUseId: "again", name: "query_data", input: { sql: "SELECT * FROM apple_sync_metrics" } }] }
+        : { kind: "text", text: "Use the verified figures.", toolUses: [] },
+      runQuery: async () => { queried += 1; return { ok: true, columns: [], rows: [], row_count: 0, truncated: false, bytes_scanned: 0, sql_run: "" }; },
+    }, "Verified Apple trend daily figures");
+    expect(queried).toBe(0);
+    expect(answer.answer).toBe("Use the verified figures.");
+    expect(answer.queries[0]?.error).toContain("already in the context");
+  });
   it("carries the rules the owner asked for: blood sodium only, blank is unknown, correlation is not cause", () => {
     expect(prompt).toContain("Sodium: blood sodium only");
     expect(prompt).toContain("A day with no entry is unknown, not zero");
