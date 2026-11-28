@@ -29,17 +29,21 @@ export function smokeReplyIsCorrect(reply: string): boolean {
 
 // ---- Tool-using chat (Converse with a query_data tool) --------------------------------------
 
-import { systemPrompt, QUERY_TOOL, type CallModel, type ModelTurn } from "./chat.js";
+import { systemPrompt, PHOTO_TOOL, QUERY_TOOL, type CallModel, type ModelTurn } from "./chat.js";
 
 /** Calls the configured model with the system prompt and the query tool, and maps the reply to a ModelTurn. */
-export function createChatModel(modelId: string, client = new BedrockRuntimeClient({})): CallModel {
+export function createChatModel(
+  modelId: string,
+  client = new BedrockRuntimeClient({}),
+  options: { verifiedAppleFacts?: boolean } = {},
+): CallModel {
   return async (messages: Message[]): Promise<ModelTurn> => {
     const response = await client.send(
       new ConverseCommand({
         modelId,
         system: [{ text: systemPrompt() }],
         messages,
-        toolConfig: QUERY_TOOL,
+        toolConfig: options.verifiedAppleFacts ? PHOTO_TOOL : QUERY_TOOL,
         inferenceConfig: { maxTokens: 1200, temperature: 0 },
       }),
     );

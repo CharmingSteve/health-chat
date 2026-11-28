@@ -215,3 +215,7 @@ export const QUERY_TOOL: ToolConfiguration = {
     },
   ],
 };
+
+export const PHOTO_TOOL: ToolConfiguration = {
+  tools: QUERY_TOOL.tools?.filter((tool) => tool.toolSpec?.name !== "query_data") ?? [],
+};
