@@ -87,6 +87,12 @@ describe("systemPrompt", () => {
     expect(prompt).toContain("owner column is 'owner'");
     expect(prompt).toContain("ldl_cholesterol");
   });
+
+  it("aggregates Apple Sync trends instead of repeatedly widening raw-row queries", () => {
+    expect(prompt).toContain("For Apple Sync trend questions");
+    expect(prompt).toContain("do not repeatedly fetch or widen LIMIT-ed raw rows");
+    expect(prompt).toContain("sum record durations by local-date grouping");
+  });
   it("carries the rules the owner asked for: blood sodium only, blank is unknown, correlation is not cause", () => {
     expect(prompt).toContain("Sodium: blood sodium only");
     expect(prompt).toContain("A day with no entry is unknown, not zero");
