@@ -1,6 +1,6 @@
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, ListObjectVersionsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 
-// Chat history in S3. Nothing here is ever deleted: every turn is kept, and the bucket keeps old versions.
+// Chat history in S3. The app can permanently delete one conversation, including every stored version.
 //
 //   chats/<conversation_id>/<asked_at>_<turn_id>.json   one object per question and answer (the record)
 //   activity/<conversation_id>.json                     latest activity: subject and time, overwritten per turn
@@ -45,7 +45,7 @@ export interface ConversationSummary {
 }
 
 export interface S3Like {
-  send(command: PutObjectCommand | GetObjectCommand | ListObjectsV2Command): Promise<any>;
+  send(command: PutObjectCommand | GetObjectCommand | ListObjectsV2Command | ListObjectVersionsCommand | DeleteObjectsCommand): Promise<any>;
 }
 
 export function turnKey(conversationId: string, askedAt: string, turnId: string): string {
@@ -133,11 +133,67 @@ export async function listConversations(s3: S3Like, bucket: string, now: Date): 
     .sort((a, b) => (a.last_asked_at < b.last_asked_at ? 1 : -1));
 }
 
-/** All turns of one chat, oldest first. Every turn is kept, so the full thread is always available. */
+/** All saved turns of one chat, oldest first. */
 export async function readConversation(s3: S3Like, bucket: string, conversationId: string): Promise<TurnRecord[]> {
   const keys = (await listAll(s3, bucket, `chats/${conversationId}/`)).map((o) => o.Key).sort();
   const turns = await Promise.all(keys.map((k) => readJson<TurnRecord>(s3, bucket, k)));
   return turns.sort((a, b) => (a.asked_at < b.asked_at ? -1 : 1));
+}
+
+type StoredVersion = { key: string; versionId: string };
+
+async function listVersions(s3: S3Like, bucket: string, prefix: string, exactKey = false): Promise<StoredVersion[]> {
+  const out: StoredVersion[] = [];
+  let keyMarker: string | undefined;
+  let versionIdMarker: string | undefined;
+  do {
+    const page = await s3.send(new ListObjectVersionsCommand({
+      Bucket: bucket,
+      Prefix: prefix,
+      MaxKeys: 1000,
+      KeyMarker: keyMarker,
+      VersionIdMarker: versionIdMarker,
+    }));
+    for (const item of [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]) {
+      if (!item.Key || !item.VersionId) throw new Error("S3 returned an incomplete object version");
+      if (exactKey && item.Key !== prefix) continue;
+      out.push({ key: item.Key, versionId: item.VersionId });
+    }
+    keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
+    versionIdMarker = page.IsTruncated ? page.NextVersionIdMarker : undefined;
+    if (page.IsTruncated && (!keyMarker || !versionIdMarker)) throw new Error("S3 returned incomplete version pagination markers");
+  } while (keyMarker);
+  return out;
+}
+
+async function deleteVersions(s3: S3Like, bucket: string, versions: StoredVersion[]): Promise<void> {
+  for (let offset = 0; offset < versions.length; offset += 1000) {
+    const batch = versions.slice(offset, offset + 1000);
+    const response = await s3.send(new DeleteObjectsCommand({
+      Bucket: bucket,
+      Delete: {
+        Objects: batch.map(({ key, versionId }) => ({ Key: key, VersionId: versionId })),
+        Quiet: true,
+      },
+    }));
+    if (response.Errors?.length) throw new Error(`S3 could not delete ${response.Errors.length} history version(s)`);
+  }
+}
+
+/**
+ * Permanently deletes every stored version of a conversation and its list marker.
+ * A second pass catches objects written while the first pass was listed.
+ */
+export async function deleteConversation(s3: S3Like, bucket: string, conversationId: string): Promise<void> {
+  for (let pass = 0; pass < 2; pass += 1) {
+    const turns = await listVersions(s3, bucket, `chats/${conversationId}/`);
+    await deleteVersions(s3, bucket, turns);
+    const marker = await listVersions(s3, bucket, activityKey(conversationId), true);
+    await deleteVersions(s3, bucket, marker);
+  }
+  const remainingTurns = await listVersions(s3, bucket, `chats/${conversationId}/`);
+  const remainingMarker = await listVersions(s3, bucket, activityKey(conversationId), true);
+  if (remainingTurns.length || remainingMarker.length) throw new Error("Chat history changed while it was being deleted");
 }
 
 // ---- Context for the next question ----------------------------------------------------------------

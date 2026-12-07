@@ -46,11 +46,13 @@ Conditions:
 Resources:
   WebLogGroup:
     Type: AWS::Logs::LogGroup
+    # checkov:skip=CKV_AWS_158:AWS-managed log encryption is retained to avoid customer-managed KMS cost.
     Properties:
       LogGroupName: !Sub /aws/lambda/web/${AWS::StackName}
       RetentionInDays: 30
   WebLocalLogGroup:
     Type: AWS::Logs::LogGroup
+    # checkov:skip=CKV_AWS_158:AWS-managed log encryption is retained to avoid customer-managed KMS cost.
     Properties:
       LogGroupName: !Sub /aws/lambda/web/${AWS::StackName}.local
       RetentionInDays: 30
@@ -115,15 +117,20 @@ Resources:
           - Effect: Allow
             Action: [s3:GetObject, s3:PutObject]
             Resource: !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/athena-results/*
-          # Chat history: write and read every turn. No delete permission, so nothing can be removed by the app.
+          # Chat history: write, read, and permanently delete one owner's conversations.
           - Effect: Allow
-            Action: [s3:GetObject, s3:PutObject]
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:DeleteObjectVersion]
             Resource:
               - !Sub arn:${AWS::Partition}:s3:::${LogsBucket}/chats/*
               - !Sub arn:${AWS::Partition}:s3:::${LogsBucket}/activity/*
           - Effect: Allow
-            Action: [s3:ListBucket]
+            Action: [s3:ListBucket, s3:ListBucketVersions]
             Resource: !Sub arn:${AWS::Partition}:s3:::${LogsBucket}
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - chats/*
+                  - activity/*
           # Progress photos: upload (originals, analysis copies, metadata) and read. No delete permission.
           - Effect: Allow
             Action: [s3:GetObject, s3:PutObject]

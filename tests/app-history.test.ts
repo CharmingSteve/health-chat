@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, ListObjectVersionsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { resolve } from "node:path";
 import { errors } from "jose";
 import { createApp, type AppDeps } from "../src/app.js";
@@ -30,6 +30,19 @@ function fakeS3(failAll = false) {
       if (command instanceof ListObjectsV2Command) {
         const prefix = command.input.Prefix ?? "";
         return { Contents: [...store.keys()].filter((k) => k.startsWith(prefix)).map((Key) => ({ Key, LastModified: NOW })), IsTruncated: false };
+      }
+      if (command instanceof ListObjectVersionsCommand) {
+        const prefix = command.input.Prefix ?? "";
+        return {
+          Versions: [...store.keys()].filter((key) => key.startsWith(prefix)).map((Key) => ({ Key, VersionId: `version-${Key}` })),
+          IsTruncated: false,
+        };
+      }
+      if (command instanceof DeleteObjectsCommand) {
+        for (const item of command.input.Delete?.Objects ?? []) {
+          if (item.Key) store.delete(item.Key);
+        }
+        return {};
       }
       throw new Error("unexpected");
     },
@@ -122,6 +135,30 @@ describe("history endpoints", () => {
     expect((await app.request("/api/history/bad%20id", { headers: bearer })).status).toBe(400);
   });
 
+  it("permanently deletes one chat and leaves other chats intact", async () => {
+    const { app, s3 } = makeApp();
+    const first = await (await ask(app, { question: "delete me" })).json();
+    const second = await (await ask(app, { question: "keep me" })).json();
+    const response = await app.request(`/api/history/${first.conversation_id}`, { method: "DELETE", headers: bearer });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ deleted: true, conversation_id: first.conversation_id });
+    expect([...s3.store.keys()].some((key) => key.includes(first.conversation_id))).toBe(false);
+    expect([...s3.store.keys()].some((key) => key.includes(second.conversation_id))).toBe(true);
+  });
+
+  it("validates delete ids and hides storage failures", async () => {
+    const s3 = fakeS3();
+    const { app } = makeApp({ s3 });
+    expect((await app.request("/api/history/bad%20id", { method: "DELETE", headers: bearer })).status).toBe(400);
+    s3.send = async (command: unknown) => {
+      if (command instanceof ListObjectVersionsCommand) throw new Error("AccessDenied: secret bucket policy");
+      throw new Error("unexpected");
+    };
+    const failed = await app.request("/api/history/conv-aaaaaaaa", { method: "DELETE", headers: bearer });
+    expect(failed.status).toBe(503);
+    expect(await failed.text()).not.toContain("secret");
+  });
+
   it("resends a turn that failed to save, and refuses a turn with the wrong shape", async () => {
     const { app, s3 } = makeApp({ s3: fakeS3(true) });
     const failed = await (await ask(app, { question: "resend me" })).json();
@@ -149,5 +186,6 @@ describe("history endpoints", () => {
       publicDir,
     });
     expect((await app.request("/api/history", { headers: bearer })).status).toBe(503);
+    expect((await app.request("/api/history/conv-aaaaaaaa", { method: "DELETE", headers: bearer })).status).toBe(503);
   });
 });

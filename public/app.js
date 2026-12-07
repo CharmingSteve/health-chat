@@ -140,6 +140,9 @@ function renderQueries(queries) {
 const pendingKey = "health-chat.pendingSaves";
 let conversation = { id: null, subject: "" };
 const pendingTimers = new Map();
+const savingTurns = new Map();
+const deletingConversations = new Set();
+const activeConversationRequests = new Map();
 
 function newConversationId() {
   return crypto.randomUUID();
@@ -169,7 +172,22 @@ function showBanner(text) {
   banner.hidden = !text;
 }
 
-async function resendTurn(turn, attemptsLeft) {
+function beginConversationRequest(id) {
+  activeConversationRequests.set(id, (activeConversationRequests.get(id) || 0) + 1);
+}
+
+function finishConversationRequest(id) {
+  const count = activeConversationRequests.get(id) || 0;
+  if (count <= 1) activeConversationRequests.delete(id);
+  else activeConversationRequests.set(id, count - 1);
+}
+
+function conversationRequestIsActive(id) {
+  return Boolean(activeConversationRequests.get(id));
+}
+
+async function sendPendingTurn(turn, attemptsLeft) {
+  if (deletingConversations.has(turn.conversation_id)) return;
   try {
     const response = await api("/api/history/save", {
       method: "POST",
@@ -186,12 +204,41 @@ async function resendTurn(turn, attemptsLeft) {
   } catch {
     // Network or sign-in problem: try again on the next round.
   }
+  if (deletingConversations.has(turn.conversation_id)) return;
   if (attemptsLeft > 1) {
     const timer = setTimeout(() => resendTurn(turn, attemptsLeft - 1), 15000);
     pendingTimers.set(turn.turn_id, timer);
   } else {
     showBanner("An answer could not be saved to your history. It is kept in this browser and will be retried when you next open the page.");
   }
+}
+
+function resendTurn(turn, attemptsLeft) {
+  const existing = savingTurns.get(turn.turn_id);
+  if (existing) return existing;
+  const request = sendPendingTurn(turn, attemptsLeft);
+  savingTurns.set(turn.turn_id, request);
+  request.finally(() => {
+    if (savingTurns.get(turn.turn_id) === request) savingTurns.delete(turn.turn_id);
+  });
+  return request;
+}
+
+function pendingTurnsForConversation(id) {
+  return loadPending().filter((turn) => turn.conversation_id === id);
+}
+
+async function stopPendingSaves(id) {
+  const turns = pendingTurnsForConversation(id);
+  for (const turn of turns) {
+    clearTimeout(pendingTimers.get(turn.turn_id));
+    pendingTimers.delete(turn.turn_id);
+  }
+  await Promise.allSettled(turns.map((turn) => savingTurns.get(turn.turn_id)).filter(Boolean));
+}
+
+function removePendingConversation(id) {
+  storePending(loadPending().filter((turn) => turn.conversation_id !== id));
 }
 
 function renderTurn(turn) {
@@ -244,6 +291,34 @@ function startNewChat() {
   renderQueries([]);
 }
 
+async function deleteChat(chat, button) {
+  const status = $("#chat-list-status");
+  if (conversationRequestIsActive(chat.conversation_id)) {
+    status.textContent = "Wait for the current answer to finish before deleting this chat.";
+    return;
+  }
+  if (!window.confirm(`Permanently delete "${chat.subject}" and all of its history? This cannot be undone.`)) return;
+  button.disabled = true;
+  status.textContent = "Deleting chat…";
+  deletingConversations.add(chat.conversation_id);
+  try {
+    await stopPendingSaves(chat.conversation_id);
+    const response = await api(`/api/history/${encodeURIComponent(chat.conversation_id)}`, { method: "DELETE" });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || "The chat could not be deleted.");
+    removePendingConversation(chat.conversation_id);
+    if (conversation.id === chat.conversation_id) startNewChat();
+    await loadChatList();
+    status.textContent = "Chat permanently deleted.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    deletingConversations.delete(chat.conversation_id);
+    for (const turn of pendingTurnsForConversation(chat.conversation_id)) resendTurn(turn, 20);
+    button.disabled = false;
+  }
+}
+
 async function loadChatList() {
   const list = $("#chat-list");
   try {
@@ -259,13 +334,21 @@ async function loadChatList() {
     }
     list.replaceChildren(...conversations.map((c) => {
       const li = document.createElement("li");
-      const link = document.createElement("a");
-      link.textContent = c.subject;
-      link.addEventListener("click", () => openConversation(c.conversation_id));
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "chat-open";
+      open.textContent = c.subject;
+      open.addEventListener("click", () => openConversation(c.conversation_id));
       const when = document.createElement("span");
       when.className = "muted";
-      when.textContent = `  ${new Date(c.last_asked_at).toLocaleDateString()}`;
-      li.append(link, when);
+      when.textContent = new Date(c.last_asked_at).toLocaleDateString();
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "chat-delete";
+      remove.textContent = "Delete";
+      remove.setAttribute("aria-label", `Delete chat: ${c.subject}`);
+      remove.addEventListener("click", () => deleteChat(c, remove));
+      li.append(open, when, remove);
       return li;
     }));
   } catch {
@@ -308,8 +391,11 @@ async function askQuestion(event) {
   status.textContent = "Thinking…";
   $("#answer").textContent = "";
   renderQueries([]);
+  let requestConversationId = null;
   try {
     if (!conversation.id) conversation = { id: newConversationId(), subject: question.slice(0, 80) };
+    requestConversationId = conversation.id;
+    beginConversationRequest(requestConversationId);
     const response = await api("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -339,6 +425,7 @@ async function askQuestion(event) {
   } catch (error) {
     status.textContent = error.message;
   } finally {
+    if (requestConversationId) finishConversationRequest(requestConversationId);
     button.disabled = false;
   }
 }
@@ -753,9 +840,12 @@ async function comparePhotos() {
     return;
   }
   status.textContent = "Comparing…";
+  let requestConversationId = null;
   try {
     // The comparison is saved in the current chat, like any answer. A new chat starts if none is open.
     if (!conversation.id) conversation = { id: newConversationId(), subject: "Photo comparison" };
+    requestConversationId = conversation.id;
+    beginConversationRequest(requestConversationId);
     const response = await api("/api/photos/compare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -782,6 +872,8 @@ async function comparePhotos() {
     status.textContent = "";
   } catch (error) {
     status.textContent = error.message;
+  } finally {
+    if (requestConversationId) finishConversationRequest(requestConversationId);
   }
 }
 

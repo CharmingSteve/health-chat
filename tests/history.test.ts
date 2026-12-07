@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, ListObjectVersionsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import {
-  activityKey, buildContext, comparisonPhotoDates, CONTEXT_MAX_CHARS, isValidId, listConversations, readConversation, RETENTION_DAYS,
+  activityKey, buildContext, comparisonPhotoDates, CONTEXT_MAX_CHARS, deleteConversation, isValidId, listConversations, readConversation, RETENTION_DAYS,
   saveTurn, subjectFrom, turnKey, type TurnRecord,
 } from "../src/history.js";
 
@@ -103,6 +103,68 @@ describe("readConversation", () => {
     await saveTurn(s3 as never, BUCKET, turn({ turn_id: "turn-00000001", asked_at: "2026-01-02T09:00:00.000Z", question: "first" }), NO_DELAY);
     const turns = await readConversation(s3 as never, BUCKET, CONV);
     expect(turns.map((t) => t.question)).toEqual(["first", "second"]);
+  });
+});
+
+describe("deleteConversation", () => {
+  it("permanently deletes every turn version, delete marker, and activity version across pages", async () => {
+    const stored = [
+      { Key: `${turnKey(CONV, "2026-11-17T10:00:00.000Z", "turn-00000001")}`, VersionId: "turn-v1" },
+      { Key: `${turnKey(CONV, "2026-11-17T10:00:00.000Z", "turn-00000001")}`, VersionId: "turn-v2" },
+      { Key: activityKey(CONV), VersionId: "activity-v1" },
+      { Key: activityKey(CONV), VersionId: "activity-delete", IsDeleteMarker: true },
+      { Key: "chats/conv-other-aaaa/2026-11-17T10-00-00.000Z_turn-00000001.json", VersionId: "other-v1" },
+    ];
+    let calls = 0;
+    const s3 = {
+      async send(command: unknown): Promise<any> {
+        if (command instanceof ListObjectVersionsCommand) {
+          calls += 1;
+          const prefix = command.input.Prefix ?? "";
+          const matching = stored
+            .filter((item) => item.Key.startsWith(prefix))
+            .sort((a, b) => a.Key.localeCompare(b.Key) || a.VersionId.localeCompare(b.VersionId));
+          const marker = command.input.KeyMarker ?? "";
+          const markerVersion = command.input.VersionIdMarker ?? "";
+          const start = marker ? matching.findIndex((item) => item.Key === marker && item.VersionId === markerVersion) + 1 : 0;
+          const page = matching.slice(start, start + 1);
+          const isTruncated = start + page.length < matching.length;
+          return {
+            Versions: page.filter((item) => !item.IsDeleteMarker),
+            DeleteMarkers: page.filter((item) => item.IsDeleteMarker),
+            IsTruncated: isTruncated,
+            ...(isTruncated ? { NextKeyMarker: page.at(-1)!.Key, NextVersionIdMarker: page.at(-1)!.VersionId } : {}),
+          };
+        }
+        if (command instanceof DeleteObjectsCommand) {
+          for (const object of command.input.Delete?.Objects ?? []) {
+            const index = stored.findIndex((item) => item.Key === object.Key && item.VersionId === object.VersionId);
+            if (index < 0) throw new Error("version disappeared unexpectedly");
+            stored.splice(index, 1);
+          }
+          return {};
+        }
+        throw new Error("unexpected command");
+      },
+    };
+
+    await deleteConversation(s3 as never, BUCKET, CONV);
+    expect(stored.map((item) => item.Key)).toEqual(["chats/conv-other-aaaa/2026-11-17T10-00-00.000Z_turn-00000001.json"]);
+    expect(calls).toBeGreaterThan(2);
+    await expect(deleteConversation(s3 as never, BUCKET, CONV)).resolves.toBeUndefined();
+  });
+
+  it("fails explicitly when S3 reports a per-object deletion error", async () => {
+    const s3 = {
+      async send(command: unknown): Promise<any> {
+        if (command instanceof ListObjectVersionsCommand) {
+          return { Versions: [{ Key: turnKey(CONV, "2026-11-17T10:00:00.000Z", "turn-00000001"), VersionId: "v1" }], IsTruncated: false };
+        }
+        if (command instanceof DeleteObjectsCommand) return { Errors: [{ Key: "x", Code: "AccessDenied" }] };
+        throw new Error("unexpected command");
+      },
+    };
+    await expect(deleteConversation(s3 as never, BUCKET, CONV)).rejects.toThrow("could not delete");
   });
 });
 

@@ -6,7 +6,7 @@ import type { VerifiedUser } from "./auth.js";
 import { SMOKE_PROMPT, smokeReplyIsCorrect, type Converse } from "./bedrock.js";
 import type { ChatAnswer, ImageInput } from "./chat.js";
 import { isValidPhotoId } from "./photos.js";
-import { buildContext, comparisonPhotoDates, isValidId, listConversations, readConversation, saveTurn, subjectFrom, type S3Like, type TurnRecord } from "./history.js";
+import { buildContext, comparisonPhotoDates, deleteConversation, isValidId, listConversations, readConversation, saveTurn, subjectFrom, type S3Like, type TurnRecord } from "./history.js";
 import { randomUUID } from "node:crypto";
 
 export interface AppDeps {
@@ -349,6 +349,19 @@ export function createApp(deps: AppDeps): Hono<Env> {
       return c.json({ conversation_id: id, turns: await readConversation(deps.history.s3, deps.history.bucket, id) });
     } catch {
       return c.json({ error: "History could not be read. Try again." }, 503);
+    }
+  });
+
+  app.delete("/api/history/:id", async (c) => {
+    if (!deps.history) return c.json({ error: "History is not enabled in this environment" }, 503);
+    const id = c.req.param("id");
+    if (!isValidId(id)) return c.json({ error: "Bad conversation id" }, 400);
+    try {
+      await deleteConversation(deps.history.s3, deps.history.bucket, id);
+      return c.json({ deleted: true, conversation_id: id });
+    } catch (error) {
+      console.error("Chat deletion failed", error instanceof Error ? error.name : "unknown");
+      return c.json({ error: "The chat could not be deleted. Try again." }, 503);
     }
   });
 
