@@ -89,7 +89,7 @@ const callback = stacks.some(({ StackName }) => StackName === stack)
 // Table definitions (Glue) and the read-only Athena workgroup. Same in both environments; only production may read them.
 const TABLES_BUCKET = "health-chat-tables-570989156105-us-east-1-an";
 configureAppleSyncLifecycle(TABLES_BUCKET);
-// Chat history. Never expires: no lifecycle rules are set on this bucket.
+// Chat history is versioned and has no automatic expiry; the app can permanently remove a selected conversation.
 const LOGS_BUCKET = "health-chat-logs-570989156105-us-east-1-an";
 ensureBucket(LOGS_BUCKET);
 // Progress photos: private, versioned, nothing deleted. Originals keep their location data; analysis copies do not.

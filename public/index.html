@@ -45,13 +45,7 @@
       <div id="compare-result" class="answer"></div>
     </section>
 
-    <section>
-      <h2>Chats from the last 4 months</h2>
-      <p class="muted">Chats you have used in the last 4 months. Older chats stay saved and can be reopened from the list when they are touched again.</p>
-      <ul id="chat-list" class="chat-list"><li class="muted">Loading…</li></ul>
-    </section>
-
-    <section>
+    <section id="chat-area">
       <h2>Ask about your data</h2>
       <p class="muted">Answers come from SQL over your tables. Each answer shows the queries it ran. Not medical advice.</p>
       <div class="row">
@@ -75,6 +69,13 @@
       </form>
       <div id="answer" class="answer" aria-live="polite"></div>
       <div id="queries"></div>
+    </section>
+
+    <section id="chat-history">
+      <h2>Chats from the last 4 months</h2>
+      <p class="muted">Chats you have used in the last 4 months. Older chats stay saved and return to the list when you use them again.</p>
+      <p id="chat-list-status" class="muted" aria-live="polite"></p>
+      <ul id="chat-list" class="chat-list"><li class="muted">Loading…</li></ul>
     </section>
 
     <section>

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { errors } from "jose";
 import { createApp, type AppDeps } from "../src/app.js";
@@ -52,6 +53,17 @@ describe("public routes", () => {
     expect(html).toContain("<title>health-chat</title>");
     // Thirteen guide sections are <details> dropdowns in the page. Count them exactly.
     expect(html.match(/<details>/g)?.length).toBe(13);
+  });
+
+  it("places the chat composer before chat history and exposes deletion UI wiring", async () => {
+    const { app } = makeApp();
+    const html = await (await app.request("/")).text();
+    expect(html.indexOf('id="chat-area"')).toBeLessThan(html.indexOf('id="chat-history"'));
+    expect(html).toContain('id="chat-list-status"');
+    const script = readFileSync(resolve(publicDir, "app.js"), "utf8");
+    expect(script).toContain('method: "DELETE"');
+    expect(script).toContain("removePendingConversation(chat.conversation_id)");
+    expect(script).toContain("Permanently delete");
   });
 
   it("GET /config.json returns the hosted-UI domain and the app client id only", async () => {
