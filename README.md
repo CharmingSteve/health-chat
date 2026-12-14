@@ -136,9 +136,22 @@ available nightly vitals. Use hourly best-effort synchronization and run **Keep 
 the first backfill. The app uploads only selected changes and may retry the same batch; the receiver
 deduplicates retries by `export_id` and records by HealthKit ID.
 
-New batches are immediately queryable from JSON Lines. A daily job compacts only the previous day's
-incoming batches to Parquet; it never rebuilds the full historical Apple export. Production JSON intake
-expires after 30 days once its compacted Parquet is available. Staging intake expires after 7 days.
+New batches are immediately queryable from JSON Lines. Before daily Parquet compaction, production
+HealthSync data is stored in the application tables bucket at:
+
+```text
+s3://health-chat-tables-570989156105-us-east-1-an/incoming/apple-sync/production/year=YYYY/month=MM/day=DD/device=<device-id>/<export-id>.jsonl
+```
+
+For example, a December 14, 2026 iPhone batch is stored under
+`incoming/apple-sync/production/year=2026/month=12/day=14/device=<device-id>/`. Staging uses the
+same structure with `incoming/apple-sync/staging/` instead of `production/`. This is not the
+`apple-health-570989156105-us-east-1-an` bucket used for manual Apple Health exports.
+
+A daily job compacts only the previous day's incoming batches to
+`warehouse/apple_sync_events/day=YYYY-MM-DD/data.parquet`; it never rebuilds the full historical Apple
+export. Production JSON intake expires after 30 days once its compacted Parquet is available.
+Staging intake expires after 7 days.
 Health-chat queries both sources through deduplicated current-state Glue views. Raw samples and daily
 aggregates remain separately identified and must not be added together. Legacy manual-export data must
 not be added to overlapping HealthSync dates.
