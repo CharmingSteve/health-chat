@@ -40,7 +40,7 @@ Parameters:
   DietJobName:
     Type: String
     Default: health-chat-diet-job
-    Description: Name of the weekly diet import Lambda (infra/diet-job.yaml, stack of the same name). Production only.
+    Description: Name of the daily diet import Lambda (infra/diet-job.yaml, stack of the same name). Production only.
 Conditions:
   DataOn: !Equals [!Ref DataEnabled, "true"]
 Resources:

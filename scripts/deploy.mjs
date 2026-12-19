@@ -129,7 +129,7 @@ deploy(
 deploy("infra/auth.yaml", auth, [`UserPoolId=${shared.CognitoUserPool}`, `CallbackUrl=${callback}`]);
 const authentication = outputs(auth);
 
-// Weekly diet import and its refresh target. Production only: staging never reads the real diet data.
+// Daily diet import and its refresh target. Production only: staging never reads the real diet data.
 const DIET_JOB = "health-chat-diet-job";
 if (environment === "production") {
   deploy("infra/diet-job.yaml", DIET_JOB, [`CodeBucket=${artifacts.ArtifactBucketName}`, `CodeKey=${key}`], true);

@@ -6,7 +6,7 @@ import { applyExclusions, buildDietDays, parseLegacyCsv, parseSnapshotLines, typ
 import { writeParquet } from "./parquet.js";
 import { tableLocation } from "./schemas.js";
 
-// The diet import, used by the weekly Lambda, the refresh button, and the local npm script.
+// The diet import, used by the scheduled Lambda, the refresh button, and the local npm script.
 // Storage is injected, so the same steps run against S3 in production and against memory in tests.
 
 export const OWNER = "owner";
@@ -88,7 +88,7 @@ export async function runDietImport(store: ObjectStore, b: DietBuckets, trigger:
     const { kept: entries, excluded } = applyExclusions(combined);
     const keptDays = new Set(entries.map((e) => e.day));
     const droppedDays = new Set(combined.map((e) => e.day).filter((d) => !keptDays.has(d)));
-    const days: DietDay[] = buildDietDays(entries, stuntman.days, OWNER, droppedDays);
+    const days: DietDay[] = buildDietDays(entries, stuntman.days, OWNER, snapshot.exportTime, droppedDays);
     const entriesPath = join(work, "diet_entries.parquet");
     const daysPath = join(work, "diet_days.parquet");
     const entryCount = await writeParquet(entries, {

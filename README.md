@@ -20,7 +20,7 @@ That is the project's origin story, not a guarantee of correctness or medical re
 - **Photo comparisons:** select two to eight uploaded photos, compare them in date order, and save the comparison in the current chat or a new chat. Answers are instructed to describe each image, label visual estimates, and explain limits such as pose and lighting.
 - **Photo-aware chat:** attach up to four images to a question, ask the chat to list or view uploaded photos, and continue discussing a comparison using the same analysis images, including after reopening the chat. Older comparisons recover photo links only when their dated headings uniquely identify the images.
 - **Data imports:** diet exports and legacy diet CSV; Apple Health records, workouts, GPX routes, and ECG recordings; lab CSV exports, medical PDF text, and an image/DICOM file index. Source files are not changed, and import ledgers record what was read or skipped.
-- **Diet refresh:** scheduled weekly import plus a **Refresh diet now** button, with the latest successful import and failed-attempt status.
+- **Diet refresh:** scheduled daily import plus a **Refresh diet now** button, with the latest successful import and failed-attempt status.
 - **Owner-provided context:** optional stated diet/burn patterns, labelled as statements rather than measurements and excluded from computed totals.
 - **In-app guidance and checks:** explanatory guides, a model-response check, a health endpoint, authenticated smoke tests, unit tests, mutation checks, and TypeScript builds.
 - **Controlled releases:** CloudFormation infrastructure, CI-built release packages, staging deployment and Cognito smoke tests, then approval-gated production deployment from `main`. Staging cannot read production health data.
@@ -113,7 +113,20 @@ A day's burn is the recorded burn if one was written; otherwise the default of 2
 
 ## Completeness of days
 
-stuntman-diet marks each day `complete`, `partial`, or `missing`; a missing completeness value is `unknown`. Legacy master days are treated as owner-confirmed complete days (`completeness_basis=owner_confirmed_legacy`). In `diet_days`, `net_reliable` marks complete days whose net can be used. Answers are instructed to distinguish incomplete days, state the days included or excluded, and identify all-days versus complete-days figures. Totals and averages are computed by SQL, not by the model.
+stuntman-diet now materializes the automatic rule in its source DynamoDB table
+at day end: a past day with active entries becomes `complete` unless the owner
+explicitly marked it `partial`. Today remains partial until its local day ends,
+and a day with no active entries remains `missing` rather than becoming zero.
+
+The health-chat importer also applies that same rule when reading an older
+snapshot whose raw automatic marker still says `missing`. An explicit
+`partial`/`complete` value is never overridden, and voided or superseded entries
+do not make a day complete. Legacy master days are treated as owner-confirmed
+complete days (`completeness_basis=owner_confirmed_legacy`). In `diet_days`,
+`net_reliable=true` only for complete days. Answers are instructed to
+distinguish incomplete days, state the days included or excluded, and identify
+all-days versus complete-days figures. Totals and averages are computed by SQL,
+not by the model.
 
 ## Adding new data
 
@@ -136,9 +149,22 @@ available nightly vitals. Use hourly best-effort synchronization and run **Keep 
 the first backfill. The app uploads only selected changes and may retry the same batch; the receiver
 deduplicates retries by `export_id` and records by HealthKit ID.
 
-New batches are immediately queryable from JSON Lines. A daily job compacts only the previous day's
-incoming batches to Parquet; it never rebuilds the full historical Apple export. Production JSON intake
-expires after 30 days once its compacted Parquet is available. Staging intake expires after 7 days.
+New batches are immediately queryable from JSON Lines. Before daily Parquet compaction, production
+HealthSync data is stored in the application tables bucket at:
+
+```text
+s3://health-chat-tables-570989156105-us-east-1-an/incoming/apple-sync/production/year=YYYY/month=MM/day=DD/device=<device-id>/<export-id>.jsonl
+```
+
+For example, a December 14, 2026 iPhone batch is stored under
+`incoming/apple-sync/production/year=2026/month=12/day=14/device=<device-id>/`. Staging uses the
+same structure with `incoming/apple-sync/staging/` instead of `production/`. This is not the
+`apple-health-570989156105-us-east-1-an` bucket used for manual Apple Health exports.
+
+A daily job compacts only the previous day's incoming batches to
+`warehouse/apple_sync_events/day=YYYY-MM-DD/data.parquet`; it never rebuilds the full historical Apple
+export. Production JSON intake expires after 30 days once its compacted Parquet is available.
+Staging intake expires after 7 days.
 Health-chat queries both sources through deduplicated current-state Glue views. Raw samples and daily
 aggregates remain separately identified and must not be added together. Legacy manual-export data must
 not be added to overlapping HealthSync dates.
@@ -207,11 +233,17 @@ health-chat-apple-sync-alerts-production
 
 ### Diet (daily entries from stuntman-diet)
 
-Diet imports itself every Sunday at 06:00 (Asia/Jerusalem). A weekly Lambda copies the newest stuntman-diet snapshot into the diet bucket, keeps it there (stuntman's own copies expire), and rebuilds the diet tables. Nothing needs to be done by hand.
+Diet imports itself every day at 05:00 (Asia/Jerusalem). A daily Lambda copies the newest stuntman-diet snapshot into the diet bucket, keeps it there (stuntman's own copies expire), and rebuilds the diet tables. Nothing needs to be done by hand.
 
 - **Refresh now:** the "Refresh diet now" button on the page runs the same import at once. The status line shows the last successful import (time, days covered, the snapshot used) and any failed attempt. A failed attempt does not change the last good data.
 - **Schedule and job:** `infra/diet-job.yaml` (production only). The job has one run at a time, and failed runs go to a dead-letter queue.
 - **Manual run:** `npm run ingest:diet` runs the same import from your machine (uses the `click` profile).
+- **Source freshness:** the newest stuntman export is selected by its manifest
+  time. The importer records the exact snapshot prefix in `ledger/diet.json`,
+  so a stale or pre-completion export can be identified.
+- **Lambda package:** the release package includes the lockfile-pinned Linux
+  x64 DuckDB and Canvas native modules and removes foreign-platform bindings
+  before upload.
 - Named exclusions are in `src/ingest/diet.ts` (`DIET_EXCLUSIONS`). Each exclusion is counted in `ledger/diet.json`.
 
 The legacy master CSV is read from `legacy-master/` in the diet bucket. It is not updated from now on; new days come from stuntman-diet.
@@ -305,7 +337,9 @@ Deployment is done by CI. Push to `main`: CI tests, packages, deploys staging, r
 **Diet**
 - Reads the newest stuntman-diet export (by its manifest time), and the legacy master CSV.
 - Dates in the legacy CSV are day-first (`01/05/2025` is 1 May 2025). Impossible dates are rejected.
-- Superseded entries are kept and marked.
+- Superseded and voided entries are kept and marked inactive.
+- Past automatic days with active entries are complete; explicit partial days
+  stay partial, and the current day can remain partial until day-end.
 - Named exclusions are listed in code with their reason. Currently one: seven identical entries dated 5 January 2025.
 - Output: `diet_entries`, `diet_days`.
 

@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  health-chat weekly diet import (Sunday 06:00 Asia/Jerusalem) and the on-demand refresh target. Production only.
+  health-chat daily diet import (05:00 Asia/Jerusalem) and the on-demand refresh target. Production only.
   The job copies the newest stuntman-diet snapshot into the diet bucket and rebuilds the diet tables.
 Parameters:
   CodeBucket:
@@ -18,16 +18,48 @@ Parameters:
     Type: String
     Default: health-chat-tables-570989156105-us-east-1-an
 Resources:
+  DietJobKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Encrypts health-chat diet job logs and environment configuration.
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: "*"
+          - Effect: Allow
+            Principal:
+              Service: !Sub logs.${AWS::Region}.amazonaws.com
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncryptFrom
+              - kms:ReEncryptTo
+              - kms:GenerateDataKey
+              - kms:GenerateDataKeyWithoutPlaintext
+              - kms:DescribeKey
+            Resource: "*"
+            Condition:
+              ArnEquals:
+                kms:EncryptionContext:aws:logs:arn:
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}
   DietJobLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/${AWS::StackName}
       RetentionInDays: 30
+      KmsKeyId: !GetAtt DietJobKey.Arn
   DietJobDeadLetters:
     Type: AWS::SQS::Queue
     Properties:
       MessageRetentionPeriod: 1209600
-      SqsManagedSseEnabled: true
+      KmsMasterKeyId: alias/aws/sqs
   DietJobRole:
     Type: AWS::IAM::Role
     Properties:
@@ -64,6 +96,9 @@ Resources:
                 Action: [sqs:SendMessage]
                 Resource: !GetAtt DietJobDeadLetters.Arn
               - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt DietJobKey.Arn
+              - Effect: Allow
                 Action: [s3:PutObject]
                 Resource:
                   - !Sub arn:${AWS::Partition}:s3:::${DietBucket}/stuntman-production/*
@@ -71,6 +106,7 @@ Resources:
                   - !Sub arn:${AWS::Partition}:s3:::${TablesBucket}/ledger/diet*
   DietJob:
     Type: AWS::Lambda::Function
+    # checkov:skip=CKV_AWS_117:Regional S3, SQS, and CloudWatch APIs need no VPC; adding one would add NAT cost without protecting an inbound service.
     Properties:
       FunctionName: !Sub ${AWS::StackName}
       Runtime: nodejs24.x
@@ -88,6 +124,7 @@ Resources:
           STUNTMAN_BUCKET: !Ref StuntmanBucket
           DIET_BUCKET: !Ref DietBucket
           TABLES_BUCKET: !Ref TablesBucket
+      KmsKeyArn: !GetAtt DietJobKey.Arn
       DeadLetterConfig:
         TargetArn: !GetAtt DietJobDeadLetters.Arn
     DependsOn: DietJobLogGroup
@@ -119,12 +156,12 @@ Resources:
               - Effect: Allow
                 Action: sqs:SendMessage
                 Resource: !GetAtt DietJobDeadLetters.Arn
-  WeeklyDietImport:
+  DailyDietImport:
     Type: AWS::Scheduler::Schedule
     Properties:
-      Name: !Sub ${AWS::StackName}-weekly
-      Description: Every Sunday at 06:00, Asia/Jerusalem
-      ScheduleExpression: cron(0 6 ? * SUN *)
+      Name: !Sub ${AWS::StackName}-daily
+      Description: Every day at 05:00, Asia/Jerusalem
+      ScheduleExpression: cron(0 5 * * ? *)
       ScheduleExpressionTimezone: Asia/Jerusalem
       FlexibleTimeWindow:
         Mode: "OFF"
