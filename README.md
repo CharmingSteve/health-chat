@@ -113,7 +113,20 @@ A day's burn is the recorded burn if one was written; otherwise the default of 2
 
 ## Completeness of days
 
-stuntman-diet marks each day `complete`, `partial`, or `missing`; a missing completeness value is `unknown`. Legacy master days are treated as owner-confirmed complete days (`completeness_basis=owner_confirmed_legacy`). In `diet_days`, `net_reliable` marks complete days whose net can be used. Answers are instructed to distinguish incomplete days, state the days included or excluded, and identify all-days versus complete-days figures. Totals and averages are computed by SQL, not by the model.
+stuntman-diet now materializes the automatic rule in its source DynamoDB table
+at day end: a past day with active entries becomes `complete` unless the owner
+explicitly marked it `partial`. Today remains partial until its local day ends,
+and a day with no active entries remains `missing` rather than becoming zero.
+
+The health-chat importer also applies that same rule when reading an older
+snapshot whose raw automatic marker still says `missing`. An explicit
+`partial`/`complete` value is never overridden, and voided or superseded entries
+do not make a day complete. Legacy master days are treated as owner-confirmed
+complete days (`completeness_basis=owner_confirmed_legacy`). In `diet_days`,
+`net_reliable=true` only for complete days. Answers are instructed to
+distinguish incomplete days, state the days included or excluded, and identify
+all-days versus complete-days figures. Totals and averages are computed by SQL,
+not by the model.
 
 ## Adding new data
 
@@ -225,6 +238,12 @@ Diet imports itself every day at 05:00 (Asia/Jerusalem). A daily Lambda copies t
 - **Refresh now:** the "Refresh diet now" button on the page runs the same import at once. The status line shows the last successful import (time, days covered, the snapshot used) and any failed attempt. A failed attempt does not change the last good data.
 - **Schedule and job:** `infra/diet-job.yaml` (production only). The job has one run at a time, and failed runs go to a dead-letter queue.
 - **Manual run:** `npm run ingest:diet` runs the same import from your machine (uses the `click` profile).
+- **Source freshness:** the newest stuntman export is selected by its manifest
+  time. The importer records the exact snapshot prefix in `ledger/diet.json`,
+  so a stale or pre-completion export can be identified.
+- **Lambda package:** the release package includes the lockfile-pinned Linux
+  x64 DuckDB and Canvas native modules and removes foreign-platform bindings
+  before upload.
 - Named exclusions are in `src/ingest/diet.ts` (`DIET_EXCLUSIONS`). Each exclusion is counted in `ledger/diet.json`.
 
 The legacy master CSV is read from `legacy-master/` in the diet bucket. It is not updated from now on; new days come from stuntman-diet.
@@ -318,7 +337,9 @@ Deployment is done by CI. Push to `main`: CI tests, packages, deploys staging, r
 **Diet**
 - Reads the newest stuntman-diet export (by its manifest time), and the legacy master CSV.
 - Dates in the legacy CSV are day-first (`01/05/2025` is 1 May 2025). Impossible dates are rejected.
-- Superseded entries are kept and marked.
+- Superseded and voided entries are kept and marked inactive.
+- Past automatic days with active entries are complete; explicit partial days
+  stay partial, and the current day can remain partial until day-end.
 - Named exclusions are listed in code with their reason. Currently one: seven identical entries dated 5 January 2025.
 - Output: `diet_entries`, `diet_days`.
 
