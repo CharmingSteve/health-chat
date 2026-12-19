@@ -35,7 +35,10 @@ export interface DietDay {
 }
 
 /** Day metadata as the app wrote it; buildDietDays adds the effective burn. */
-export type DietMeta = Omit<DietDay, "burn_effective" | "burn_basis" | "completeness" | "completeness_basis" | "net_reliable"> & { completeness: string | null };
+export type DietMeta = Omit<DietDay, "burn_effective" | "burn_basis" | "completeness" | "completeness_basis" | "net_reliable"> & {
+  completeness: string | null;
+  timezone?: string | null;
+};
 
 /**
  * The owner's rule: a day burns DEFAULT_BURN kilocalories unless a burn is recorded. Recorded burns are written only
@@ -45,16 +48,48 @@ export const DEFAULT_BURN = 2000;
 
 /**
  * One row for every day that has a food or burn entry, and for every day the app has metadata for.
- * Days with no entries at all are not included: they were not tracked, so no burn is assumed for them.
+ * Days with neither active entries nor metadata are not included: they were not tracked, so no burn is assumed for them.
  */
-export function buildDietDays(entries: DietEntry[], metaDays: DietMeta[], owner: string, droppedDays: Set<string> = new Set()): DietDay[] {
+function localDayAt(instant: string, timezone: string): string {
+  const date = new Date(instant);
+  if (Number.isNaN(date.valueOf())) throw new Error(`Bad snapshot export time: ${instant}`);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value;
+  const year = part("year"), month = part("month"), day = part("day");
+  if (!year || !month || !day) throw new Error(`Could not determine snapshot day in ${timezone}`);
+  return `${year}-${month}-${day}`;
+}
+
+export function buildDietDays(
+  entries: DietEntry[],
+  metaDays: DietMeta[],
+  owner: string,
+  snapshotTime: string,
+  droppedDays: Set<string> = new Set(),
+): DietDay[] {
   const meta = new Map(metaDays.map((d) => [d.day, d]));
-  const tracked = new Set(entries.filter((e) => !e.superseded).map((e) => e.day));
+  const activeEntries = entries.filter((e) => !e.superseded);
+  const tracked = new Set(activeEntries.map((e) => e.day));
   for (const day of meta.keys()) tracked.add(day);
   // A day whose entries were all removed by a named exclusion is not a tracked day.
   for (const day of droppedDays) tracked.delete(day);
   return [...tracked].sort().map((day) => {
     const m = meta.get(day);
+    const dayEntries = activeEntries.filter((entry) => entry.day === day);
+    const hasStuntmanEntries = dayEntries.some((entry) => entry.source === "stuntman");
+    const snapshotDay = localDayAt(snapshotTime, m?.timezone ?? "Asia/Jerusalem");
+    const automaticCompleteness = dayEntries.length === 0
+      ? "missing"
+      : day < snapshotDay ? "complete" : "partial";
+    const completeness = m
+      ? m.completeness && m.completeness !== "missing"
+        ? m.completeness
+        : automaticCompleteness
+      : hasStuntmanEntries
+        ? automaticCompleteness
+        : "complete";
     // A burn is written only when it is above the default (exercise). A stored burn equal to the default is the default.
     const recorded = m !== undefined && m.burn_source === "recorded" && m.burn_total !== null && m.burn_total > DEFAULT_BURN;
     return {
@@ -63,10 +98,9 @@ export function buildDietDays(entries: DietEntry[], metaDays: DietMeta[], owner:
       burn_total: m?.burn_total ?? null,
       burn_effective: recorded ? (m!.burn_total as number) : DEFAULT_BURN,
       burn_basis: recorded ? "recorded" : "assumed_default",
-      // Legacy master days were logged as complete days (confirmed by the owner); stuntman days carry their own mark.
-      completeness: m ? (m.completeness ?? "unknown") : "complete",
-      completeness_basis: m ? "stuntman" : "owner_confirmed_legacy",
-      net_reliable: m ? m.completeness === "complete" : true,
+      completeness,
+      completeness_basis: m || hasStuntmanEntries ? "stuntman" : "owner_confirmed_legacy",
+      net_reliable: completeness === "complete",
       eligibility: m?.eligibility ?? null,
       burn_source: m?.burn_source ?? null,
     };
@@ -133,7 +167,10 @@ export function parseSnapshotLines(lines: Iterable<string>, owner: string): { en
         quantity: optNumber(data.quantity),
         unit: optString(data.unit),
         food_id: optString(data.food_id),
-        superseded: data.superseded_by !== null && data.superseded_by !== undefined,
+        superseded:
+          data.status === "superseded" ||
+          data.status === "void" ||
+          (data.superseded_by !== null && data.superseded_by !== undefined),
       });
     } else if (entity === "day") {
       days.push({
@@ -143,6 +180,7 @@ export function parseSnapshotLines(lines: Iterable<string>, owner: string): { en
         completeness: optString(data.completeness),
         eligibility: optString(data.eligibility),
         burn_source: optString(data.burn_source),
+        timezone: optString(data.timezone),
       });
     } else {
       skipped += 1;

@@ -1,7 +1,7 @@
 import { runDietImport, type DietBuckets } from "./diet-pipeline.js";
 import { s3ObjectStore } from "./object-store.js";
 
-// Local run of the same diet import the weekly Lambda runs. Uses the default AWS credentials (AWS_PROFILE=click).
+// Local run of the same diet import the scheduled Lambda runs. Uses the default AWS credentials (AWS_PROFILE=click).
 // Usage: npm run ingest:diet
 const buckets: DietBuckets = {
   stuntmanBucket: "stuntman-diet-production-puddlebucket-xaioorfosdus",

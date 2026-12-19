@@ -20,7 +20,7 @@ That is the project's origin story, not a guarantee of correctness or medical re
 - **Photo comparisons:** select two to eight uploaded photos, compare them in date order, and save the comparison in the current chat or a new chat. Answers are instructed to describe each image, label visual estimates, and explain limits such as pose and lighting.
 - **Photo-aware chat:** attach up to four images to a question, ask the chat to list or view uploaded photos, and continue discussing a comparison using the same analysis images, including after reopening the chat. Older comparisons recover photo links only when their dated headings uniquely identify the images.
 - **Data imports:** diet exports and legacy diet CSV; Apple Health records, workouts, GPX routes, and ECG recordings; lab CSV exports, medical PDF text, and an image/DICOM file index. Source files are not changed, and import ledgers record what was read or skipped.
-- **Diet refresh:** scheduled weekly import plus a **Refresh diet now** button, with the latest successful import and failed-attempt status.
+- **Diet refresh:** scheduled daily import plus a **Refresh diet now** button, with the latest successful import and failed-attempt status.
 - **Owner-provided context:** optional stated diet/burn patterns, labelled as statements rather than measurements and excluded from computed totals.
 - **In-app guidance and checks:** explanatory guides, a model-response check, a health endpoint, authenticated smoke tests, unit tests, mutation checks, and TypeScript builds.
 - **Controlled releases:** CloudFormation infrastructure, CI-built release packages, staging deployment and Cognito smoke tests, then approval-gated production deployment from `main`. Staging cannot read production health data.
@@ -207,7 +207,7 @@ health-chat-apple-sync-alerts-production
 
 ### Diet (daily entries from stuntman-diet)
 
-Diet imports itself every Sunday at 06:00 (Asia/Jerusalem). A weekly Lambda copies the newest stuntman-diet snapshot into the diet bucket, keeps it there (stuntman's own copies expire), and rebuilds the diet tables. Nothing needs to be done by hand.
+Diet imports itself every day at 05:00 (Asia/Jerusalem). A daily Lambda copies the newest stuntman-diet snapshot into the diet bucket, keeps it there (stuntman's own copies expire), and rebuilds the diet tables. Nothing needs to be done by hand.
 
 - **Refresh now:** the "Refresh diet now" button on the page runs the same import at once. The status line shows the last successful import (time, days covered, the snapshot used) and any failed attempt. A failed attempt does not change the last good data.
 - **Schedule and job:** `infra/diet-job.yaml` (production only). The job has one run at a time, and failed runs go to a dead-letter queue.

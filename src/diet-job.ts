@@ -1,7 +1,7 @@
 import { recordFailure, runDietImport, type DietBuckets } from "./ingest/diet-pipeline.js";
 import { s3ObjectStore } from "./ingest/object-store.js";
 
-// Lambda entry point for the weekly diet import (EventBridge Scheduler, Sunday 06:00 Asia/Jerusalem) and for the
+// Lambda entry point for the daily diet import (EventBridge Scheduler, 05:00 Asia/Jerusalem) and for the
 // "Refresh diet now" button (invoked asynchronously by the app). The event says which: { "trigger": "schedule" | "manual" }.
 const buckets: DietBuckets = {
   stuntmanBucket: process.env.STUNTMAN_BUCKET ?? "",

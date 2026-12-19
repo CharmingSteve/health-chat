@@ -9,7 +9,7 @@ const OWNER = "owner";
 
 // Lines in the same shape as the stuntman-diet DynamoDB export. Values are made up for the tests,
 // and each expected number is worked out by hand below.
-const entryLine = (day: string, calories: number, superseded: string | null) =>
+const entryLine = (day: string, calories: number, superseded: string | null, status?: "active" | "superseded" | "void") =>
   JSON.stringify({
     Item: {
       PK: { S: "USER#x" },
@@ -27,6 +27,7 @@ const entryLine = (day: string, calories: number, superseded: string | null) =>
           unit: { S: "portion" },
           food_id: { NULL: true },
           superseded_by: superseded === null ? { NULL: true } : { S: superseded },
+          ...(status ? { status: { S: status } } : {}),
         },
       },
     },
@@ -75,7 +76,7 @@ describe("parseSnapshotLines", () => {
     expect(entries[0]).toMatchObject({ source: "stuntman", owner: OWNER, day: "2026-10-25", calories: 900, superseded: false });
     expect(entries[1]).toMatchObject({ calories: 300, superseded: true });
     expect(days).toEqual([
-      { owner: OWNER, day: "2026-10-25", burn_total: 2000, completeness: "complete", eligibility: "tracked", burn_source: "recorded" },
+      { owner: OWNER, day: "2026-10-25", burn_total: 2000, completeness: "complete", eligibility: "tracked", burn_source: "recorded", timezone: null },
     ]);
     expect(skipped).toBe(1);
   });
@@ -90,6 +91,11 @@ describe("parseSnapshotLines", () => {
   it("refuses a malformed day key", () => {
     const bad = JSON.stringify({ Item: { entity: { S: "day" }, data: { M: { day_key: { S: "25/10/2026" } } } } });
     expect(() => parseSnapshotLines([bad], OWNER)).toThrow("Bad day");
+  });
+
+  it("marks voided entries as inactive", () => {
+    const { entries } = parseSnapshotLines([entryLine("2026-10-25", 500, null, "void")], OWNER);
+    expect(entries[0]?.superseded).toBe(true);
   });
 });
 
@@ -186,30 +192,30 @@ describe("buildDietDays (assumed burn)", () => {
   const e = (day: string, superseded = false) => ({ source: "legacy" as const, owner: OWNER, day, occurred_at: null, display_name: "x", raw_text: null, calories: 100, quantity: null, unit: null, food_id: null, superseded });
   it("assumes 2000 kcal for a tracked day with no recorded burn", async () => {
     const { buildDietDays } = await import("../src/ingest/diet.js");
-    const days = buildDietDays([e("2026-01-10")], [], OWNER);
+    const days = buildDietDays([e("2026-01-10")], [], OWNER, "2026-01-11T01:00:00.000Z");
     expect(days).toEqual([{ owner: OWNER, day: "2026-01-10", burn_total: null, burn_effective: 2000, burn_basis: "assumed_default", completeness: "complete", completeness_basis: "owner_confirmed_legacy", net_reliable: true, eligibility: null, burn_source: null }]);
   });
   it("uses a recorded burn when the app wrote one (exercise above the default)", async () => {
     const { buildDietDays } = await import("../src/ingest/diet.js");
     const meta = [{ owner: OWNER, day: "2026-01-11", burn_total: 2650, burn_effective: 2650, burn_basis: "recorded" as const, completeness: "complete", eligibility: "tracked", burn_source: "recorded" }];
-    const [row] = buildDietDays([e("2026-01-11")], meta, OWNER);
+    const [row] = buildDietDays([e("2026-01-11")], meta, OWNER, "2026-01-12T01:00:00.000Z");
     expect(row).toMatchObject({ burn_total: 2650, burn_effective: 2650, burn_basis: "recorded" });
   });
   it("treats a stored burn equal to the default as assumed, since only burns above the default are written", async () => {
     const { buildDietDays } = await import("../src/ingest/diet.js");
     const meta = [{ owner: OWNER, day: "2026-01-14", burn_total: 2000, completeness: "complete", eligibility: "tracked", burn_source: "recorded" }];
-    const [row] = buildDietDays([e("2026-01-14")], meta, OWNER);
+    const [row] = buildDietDays([e("2026-01-14")], meta, OWNER, "2026-01-15T01:00:00.000Z");
     expect(row).toMatchObject({ burn_total: 2000, burn_effective: 2000, burn_basis: "assumed_default" });
   });
   it("does not treat a metadata row without a recorded source as recorded", async () => {
     const { buildDietDays } = await import("../src/ingest/diet.js");
     const meta = [{ owner: OWNER, day: "2026-01-12", burn_total: 2000, burn_effective: 2000, burn_basis: "recorded" as const, completeness: null, eligibility: null, burn_source: "default" }];
-    const [row] = buildDietDays([e("2026-01-12")], meta, OWNER);
+    const [row] = buildDietDays([e("2026-01-12")], meta, OWNER, "2026-01-13T01:00:00.000Z");
     expect(row).toMatchObject({ burn_effective: 2000, burn_basis: "assumed_default" });
   });
   it("includes no burn for a day with no entries (it was not tracked)", async () => {
     const { buildDietDays } = await import("../src/ingest/diet.js");
-    expect(buildDietDays([e("2026-01-13", true)], [], OWNER)).toEqual([]);
+    expect(buildDietDays([e("2026-01-13", true)], [], OWNER, "2026-01-14T01:00:00.000Z")).toEqual([]);
   });
 });
 
@@ -217,7 +223,7 @@ describe("completeness and net reliability", () => {
   const e = (day: string) => ({ source: "legacy" as const, owner: OWNER, day, occurred_at: null, display_name: "x", raw_text: null, calories: 100, quantity: null, unit: null, food_id: null, superseded: false });
   it("marks legacy master days complete and reliable, with their basis recorded", async () => {
     const { buildDietDays } = await import("../src/ingest/diet.js");
-    const [row] = buildDietDays([e("2025-05-01")], [], OWNER);
+    const [row] = buildDietDays([e("2025-05-01")], [], OWNER, "2025-05-02T01:00:00.000Z");
     expect(row).toMatchObject({ completeness: "complete", completeness_basis: "owner_confirmed_legacy", net_reliable: true });
   });
   it("marks partial days not reliable, and complete days reliable", async () => {
@@ -226,9 +232,22 @@ describe("completeness and net reliability", () => {
       { owner: OWNER, day: "2026-02-01", burn_total: 2000, completeness: "partial", eligibility: "tracked", burn_source: "default" },
       { owner: OWNER, day: "2026-02-02", burn_total: 2000, completeness: "complete", eligibility: "tracked", burn_source: "recorded" },
     ];
-    const rows = buildDietDays([e("2026-02-01"), e("2026-02-02")], meta, OWNER);
+    const rows = buildDietDays([e("2026-02-01"), e("2026-02-02")], meta, OWNER, "2026-02-03T01:00:00.000Z");
     expect(rows.find((r) => r.day === "2026-02-01")).toMatchObject({ completeness: "partial", completeness_basis: "stuntman", net_reliable: false });
     expect(rows.find((r) => r.day === "2026-02-02")).toMatchObject({ completeness: "complete", net_reliable: true });
+  });
+
+  it("derives automatic stuntman completeness at the snapshot's local day", async () => {
+    const { buildDietDays } = await import("../src/ingest/diet.js");
+    const entry = { ...e("2026-12-06"), source: "stuntman" as const };
+    const meta = [{
+      owner: OWNER, day: "2026-12-06", burn_total: 2000, completeness: "missing",
+      eligibility: "tracked", burn_source: "assumed", timezone: "Asia/Jerusalem",
+    }];
+    const [past] = buildDietDays([entry], meta, OWNER, "2026-12-06T22:30:00.000Z");
+    const [today] = buildDietDays([entry], meta, OWNER, "2026-12-06T10:00:00.000Z");
+    expect(past).toMatchObject({ completeness: "complete", net_reliable: true });
+    expect(today).toMatchObject({ completeness: "partial", net_reliable: false });
   });
 });
 
@@ -236,6 +255,6 @@ describe("dropped days", () => {
   it("removes a day whose entries were all excluded, even if it has metadata", async () => {
     const { buildDietDays } = await import("../src/ingest/diet.js");
     const meta = [{ owner: OWNER, day: "2025-01-05", burn_total: 2000, completeness: "complete", eligibility: "tracked", burn_source: "default" }];
-    expect(buildDietDays([], meta, OWNER, new Set(["2025-01-05"]))).toEqual([]);
+    expect(buildDietDays([], meta, OWNER, "2025-01-06T01:00:00.000Z", new Set(["2025-01-05"]))).toEqual([]);
   });
 });
